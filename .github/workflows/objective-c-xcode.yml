@@ -49,8 +49,10 @@ jobs:
           EOF
 
       - name: Prepare Linux modules (gameprep.py)
+        env:
+          PYTHONUNBUFFERED: "1"
         run: |
-          python3 tools/gameprep.py
+          python3 -u tools/gameprep.py
 
       - name: Build iOS dependencies
         run: |
@@ -58,8 +60,10 @@ jobs:
           ./ios/deps/build.sh device
 
       - name: Recompile and build unsigned iOS IPA
+        env:
+          PYTHONUNBUFFERED: "1"
         run: |
-          python3 tools/build_ios.py --target device --release
+          python3 -u tools/build_ios.py --target device --opt 1
 
       - name: Package .app into unsigned .ipa
         run: |
