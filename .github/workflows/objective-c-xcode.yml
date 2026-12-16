@@ -1,28 +1,33 @@
-name: Build Portal 2 iOS IPA
-
-on:
-  workflow_dispatch:
-
-jobs:
-  build-ios:
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install build dependencies
+      - name: Download and extract portal2-bins.zip from Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          brew install cmake ninja sdl2
-
-      - name: Build unsigned iOS IPA
-        run: |
-          chmod +x build.sh
-          ./build.sh --ios
-
-      - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: portal2-recomp-ios
-          path: "**/*.ipa"
+          mkdir -p /tmp/portal2-bins
+          gh release download --pattern "portal2-bins.zip" --dir /tmp/portal2-bins
+          unzip -q /tmp/portal2-bins/portal2-bins.zip -d /tmp/portal2-bins/extracted
+          
+          GAME_DIR=$(dirname "$(find /tmp/portal2-bins/extracted -name "portal2_linux" | head -n 1)")
+          echo "Found game files at: $GAME_DIR"
+          
+          if [ -d "$GAME_DIR/bin/linux32" ]; then
+            LINUX_ROOT="$GAME_DIR/bin/linux32"
+          else
+            LINUX_ROOT="$GAME_DIR/bin"
+          fi
+          
+          # Fetch latest Steamworks.NET release to get macOS libsteam_api.dylib
+          STEAM_URL=$(curl -s https://github.com | grep "browser_download_url.*zip" | head -n 1 | cut -d '"' -f 4)
+          curl -L -o /tmp/Steamworks.NET.zip "$STEAM_URL"
+          unzip -q /tmp/Steamworks.NET.zip -d /tmp/steamworks
+          STEAM_DYLIB=$(find /tmp/steamworks -name "libsteam_api.dylib" | head -n 1)
+          
+          mkdir -p config
+          cat <<EOF > config/local.json
+          {
+            "game_root": "$GAME_DIR",
+            "linux_root": "$LINUX_ROOT",
+            "steam_appid": 620,
+            "steam_api_dylib": "$STEAM_DYLIB",
+            "ios_bundle_id": "com.local.portal2recomp"
+          }
+          EOF
