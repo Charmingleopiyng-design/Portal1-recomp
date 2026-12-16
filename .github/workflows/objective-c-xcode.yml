@@ -1,0 +1,28 @@
+name: Build Portal 2 iOS IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          brew install cmake ninja sdl2
+
+      - name: Build unsigned iOS IPA
+        run: |
+          chmod +x build.sh
+          ./build.sh --ios
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: portal2-recomp-ios
+          path: "**/*.ipa"
