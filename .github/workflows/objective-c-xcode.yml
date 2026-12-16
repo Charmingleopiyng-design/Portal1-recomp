@@ -51,6 +51,17 @@ jobs:
           }
           EOF
 
+      - name: Run setup and generate recompilation layout
+        run: |
+          if [ -f setup.sh ]; then
+            chmod +x setup.sh
+            ./setup.sh || true
+          fi
+          if [ ! -f build/game/prep/layout.json ]; then
+            cmake -B build -G Ninja
+            cmake --build build --target prep || cmake --build build
+          fi
+
       - name: Build iOS dependencies
         run: |
           chmod +x ios/deps/build.sh
@@ -58,7 +69,7 @@ jobs:
 
       - name: Recompile and build unsigned iOS IPA
         run: |
-          python3 tools/build_ios.py --no-sign || python3 tools/build_ios.py
+          python3 tools/build_ios.py --target device --release
 
       - name: Package .app into unsigned .ipa
         run: |
