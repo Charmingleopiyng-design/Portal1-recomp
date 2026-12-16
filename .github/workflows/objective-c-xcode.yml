@@ -1,3 +1,24 @@
+name: Build Portal 2 iOS IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build tools
+        run: |
+          brew install sdl2 freetype fontconfig xcodegen cmake ninja
+
       - name: Download and extract portal2-bins.zip from Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -5,22 +26,20 @@
           mkdir -p /tmp/portal2-bins
           gh release download --pattern "portal2-bins.zip" --dir /tmp/portal2-bins
           unzip -q /tmp/portal2-bins/portal2-bins.zip -d /tmp/portal2-bins/extracted
-          
+
           GAME_DIR=$(dirname "$(find /tmp/portal2-bins/extracted -name "portal2_linux" | head -n 1)")
           echo "Found game files at: $GAME_DIR"
-          
+
           if [ -d "$GAME_DIR/bin/linux32" ]; then
             LINUX_ROOT="$GAME_DIR/bin/linux32"
           else
             LINUX_ROOT="$GAME_DIR/bin"
           fi
-          
-          # Fetch latest Steamworks.NET release to get macOS libsteam_api.dylib
-          STEAM_URL=$(curl -s https://github.com | grep "browser_download_url.*zip" | head -n 1 | cut -d '"' -f 4)
-          curl -L -o /tmp/Steamworks.NET.zip "$STEAM_URL"
-          unzip -q /tmp/Steamworks.NET.zip -d /tmp/steamworks
-          STEAM_DYLIB=$(find /tmp/steamworks -name "libsteam_api.dylib" | head -n 1)
-          
+
+          gh release download --repo rlabrecque/Steamworks.NET --pattern "*.zip" --dir /tmp/steamworks
+          unzip -q /tmp/steamworks/*.zip -d /tmp/steamworks/unpacked
+          STEAM_DYLIB=$(find /tmp/steamworks/unpacked -name "libsteam_api.dylib" | head -n 1)
+
           mkdir -p config
           cat <<EOF > config/local.json
           {
@@ -31,3 +50,29 @@
             "ios_bundle_id": "com.local.portal2recomp"
           }
           EOF
+
+      - name: Build iOS dependencies
+        run: |
+          chmod +x ios/deps/build.sh
+          ./ios/deps/build.sh device
+
+      - name: Recompile and build unsigned iOS IPA
+        run: |
+          python3 tools/build_ios.py --no-sign || python3 tools/build_ios.py
+
+      - name: Package .app into unsigned .ipa
+        run: |
+          if [ -z "$(find . -name '*.ipa')" ]; then
+            APP_PATH=$(find . -name "*.app" | grep -i "Release-iphoneos" | head -n 1)
+            if [ -n "$APP_PATH" ]; then
+              mkdir -p /tmp/ipa_build/Payload
+              cp -R "$APP_PATH" /tmp/ipa_build/Payload/
+              cd /tmp/ipa_build && zip -qr "$GITHUB_WORKSPACE/Portal2-unsigned.ipa" Payload
+            fi
+          fi
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: portal2-ios-ipa
+          path: "**/*.ipa"
