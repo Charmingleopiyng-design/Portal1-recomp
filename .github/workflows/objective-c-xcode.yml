@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   build-ios:
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,7 +20,7 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: |
-          brew install xcodegen
+          brew install sdl2 freetype xcodegen
 
       - name: Download and extract portal2-bins.zip from Release
         env:
@@ -56,10 +56,8 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           python3 -u tools/gameprep.py
-          if [ -f tools/discover_game.py ]; then
-            python3 -u tools/discover_game.py --help || true
-            python3 -u tools/discover_game.py || true
-          fi
+          python3 -u tools/discover_game.py --steps 500000 --timeout 60 || true
+          git diff --stat config/game-roots.json || true
 
       - name: Build iOS dependencies
         run: |
