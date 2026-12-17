@@ -52,7 +52,7 @@ jobs:
           }
           EOF
 
-      - name: Prepare Linux modules and discover call roots
+      - name: Stub missing libstdc++ RTTI objects and discover call roots
         env:
           PYTHONUNBUFFERED: "1"
           CPATH: "/usr/local/include:/usr/local/include/freetype2:/usr/local/opt/freetype/include/freetype2:/usr/local/opt/sdl2/include"
@@ -61,6 +61,18 @@ jobs:
           SDL_AUDIODRIVER: "dummy"
         run: |
           mkdir -p /Users/runner/work/portal2-recomp/work/portal2-userdata work/portal2-userdata build/game
+          python3 -u -c '
+          import glob
+          for path in sorted(glob.glob("tools/**/*.py", recursive=True) + glob.glob("runtime/**/*.[ch]", recursive=True)):
+              txt = open(path, errors="ignore").read()
+              if "unimplemented imported object" in txt:
+                  print("=== Found in", path, "===")
+                  lines = txt.splitlines()
+                  for idx, line in enumerate(lines):
+                      if "unimplemented imported object" in line:
+                          s, e = max(0, idx - 12), min(len(lines), idx + 15)
+                          print("\n".join(f"{j+1}: {lines[j]}" for j in range(s, e)))
+          '
           python3 -u -c '
           p = "runtime/profile.c"
           lines = open(p).readlines()
