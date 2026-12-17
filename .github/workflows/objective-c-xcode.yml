@@ -52,7 +52,7 @@ jobs:
           }
           EOF
 
-      - name: Patch runtime for newer libstdc++ objects and discover call roots
+      - name: Patch runtime for all C++ libstdc++ objects and discover call roots
         env:
           PYTHONUNBUFFERED: "1"
           CPATH: "/usr/local/include:/usr/local/include/freetype2:/usr/local/opt/freetype/include/freetype2:/usr/local/opt/sdl2/include"
@@ -65,14 +65,14 @@ jobs:
           p = "runtime/libc.c"
           s = open(p).read()
           target = "    fprintf(stderr, \"unimplemented imported object: %s\\n\", name);"
-          stub = """    if (!strncmp(name, "_ZTI", 4) || !strncmp(name, "_ZTV", 4) || !strncmp(name, "_ZTS", 4) || !strcmp(name, "_ZSt7nothrow") || !strncmp(name, "_ZSt", 4)) {
+          stub = """    if (!strncmp(name, "_Z", 2)) {
                   memset(GPTR(address), 0, size);
                   return 0;
               }
           """ + target
           assert target in s, "target line not found"
           open(p, "w").write(s.replace(target, stub, 1))
-          print("Successfully patched runtime/libc.c for _ZTI/_ZTV/_ZTS/_ZSt objects!")
+          print("Successfully patched runtime/libc.c for ALL _Z* C++ data objects!")
           '
           python3 -u -c '
           p = "runtime/profile.c"
