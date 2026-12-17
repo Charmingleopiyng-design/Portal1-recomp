@@ -20,7 +20,8 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: |
-          brew install sdl2 freetype xcodegen
+          brew link --overwrite freetype || true
+          brew install sdl2 xcodegen
 
       - name: Download and extract portal2-bins.zip from Release
         env:
@@ -51,13 +52,25 @@ jobs:
           }
           EOF
 
-      - name: Patch profile.c for Intel host and discover call roots
+      - name: Prepare Linux modules and discover call roots
         env:
           PYTHONUNBUFFERED: "1"
+          CPATH: "/usr/local/include:/usr/local/include/freetype2:/usr/local/opt/freetype/include/freetype2:/usr/local/opt/sdl2/include"
+          LIBRARY_PATH: "/usr/local/lib:/usr/local/opt/freetype/lib:/usr/local/opt/sdl2/lib"
         run: |
-          sed -i '' 's/__ss\.__fp/__ss.__rbp/g' runtime/profile.c
+          python3 -u -c '
+          p = "runtime/profile.c"
+          lines = open(p).readlines()
+          out = []
+          for i, l in enumerate(lines, 1):
+              if "__ss.__fp" in l:
+                  l = l.replace("uc->uc_mcontext->__ss.__fp", "uc->uc_mcontext->__ss.__rbp" if i < 40 else "0")
+              out.append(l)
+          open(p, "w").writelines(out)
+          '
           python3 -u tools/gameprep.py
           python3 -u tools/discover_game.py --steps 500000 --timeout 60 || true
+          git checkout runtime/profile.c
           git diff --stat config/game-roots.json || true
 
       - name: Build iOS dependencies
