@@ -57,7 +57,10 @@ jobs:
           PYTHONUNBUFFERED: "1"
           CPATH: "/usr/local/include:/usr/local/include/freetype2:/usr/local/opt/freetype/include/freetype2:/usr/local/opt/sdl2/include"
           LIBRARY_PATH: "/usr/local/lib:/usr/local/opt/freetype/lib:/usr/local/opt/sdl2/lib"
+          SDL_VIDEODRIVER: "dummy"
+          SDL_AUDIODRIVER: "dummy"
         run: |
+          mkdir -p /Users/runner/work/portal2-recomp/work/portal2-userdata work/portal2-userdata build/game
           python3 -u -c '
           p = "runtime/profile.c"
           lines = open(p).readlines()
