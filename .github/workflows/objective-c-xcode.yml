@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   build-ios:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -51,10 +51,11 @@ jobs:
           }
           EOF
 
-      - name: Prepare Linux modules and discover call roots
+      - name: Patch profile.c for Intel host and discover call roots
         env:
           PYTHONUNBUFFERED: "1"
         run: |
+          sed -i '' 's/__ss\.__fp/__ss.__rbp/g' runtime/profile.c
           python3 -u tools/gameprep.py
           python3 -u tools/discover_game.py --steps 500000 --timeout 60 || true
           git diff --stat config/game-roots.json || true
