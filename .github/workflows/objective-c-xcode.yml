@@ -65,7 +65,13 @@ jobs:
       - name: Patch runtime & lifter (cs:[esi + eiz], _Z*, __cxa_guard_*, _Zn*/_Zd*)
         env:
           PYTHONUNBUFFERED: "1"
+          CPATH: "/tmp/tools/include:/usr/local/include:/usr/local/include/freetype2:/usr/local/opt/freetype/include/freetype2"
+          LIBRARY_PATH: "/tmp/tools/lib:/usr/local/lib:/usr/local/opt/freetype/lib"
+          DYLD_LIBRARY_PATH: "/tmp/tools/lib:/usr/local/lib:/usr/local/opt/freetype/lib"
+          SDL_VIDEODRIVER: "dummy"
+          SDL_AUDIODRIVER: "dummy"
         run: |
+          mkdir -p /Users/runner/work/portal2-recomp/work/portal2-userdata work/portal2-userdata build/game
           python3 -u -c '
           import glob
 
@@ -105,17 +111,28 @@ jobs:
           s = s.replace(target2, stub2, 1)
           open(p, "w").write(s)
 
-          # 2. Allow x86 zero-index register "eiz" and "cs:" segment prefix in lifter operand parser
+          # 2. Strip x86 zero-index " + eiz" and "cs:" prefix from Capstone op_str in tools/*.py
           for py in sorted(glob.glob("tools/*.py")):
               t = open(py).read()
-              if "operand " in t and "eiz" not in t:
-                  print("=== Lifter operand check in", py, "===")
-                  for idx, line in enumerate(t.splitlines(), 1):
-                      if "operand " in line or "sib" in line.lower() or "index" in line.lower():
-                          if "operand" in line:
-                              print(f"{idx}: {line}")
+              if ".op_str" in t:
+                  t2 = t.replace(".op_str", ".op_str.replace(\" + eiz\", \"\").replace(\"cs:[\", \"[\")")
+                  open(py, "w").write(t2)
+                  print("Normalized op_str (eiz / cs:) in", py)
+          '
+          python3 -u -c '
+          p = "runtime/profile.c"
+          lines = open(p).readlines()
+          out = []
+          for i, l in enumerate(lines, 1):
+              if "__ss.__fp" in l:
+                  l = l.replace("uc->uc_mcontext->__ss.__fp", "uc->uc_mcontext->__ss.__rbp" if i < 40 else "0")
+              out.append(l)
+          open(p, "w").writelines(out)
           '
           python3 -u tools/gameprep.py
+          python3 -u tools/discover_game.py --steps 500000 --timeout 60 || true
+          git checkout runtime/profile.c
+          git diff --stat config/game-roots.json || true
 
       - name: Build iOS dependencies
         run: |
