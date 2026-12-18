@@ -15,13 +15,23 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install build tools
+      - name: Install build tools (fast prebuilt binaries, ~15s)
         env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          brew link --overwrite freetype || true
-          brew install sdl2 xcodegen
+          mkdir -p /tmp/tools/include /tmp/tools/lib /tmp/tools/bin
+          gh release download release-2.30.10 --repo libsdl-org/SDL --pattern "SDL2-2.30.10.dmg" --dir /tmp
+          hdiutil attach /tmp/SDL2-2.30.10.dmg -mountpoint /tmp/sdl2_mnt -quiet
+          cp -R /tmp/sdl2_mnt/SDL2.framework/Headers /tmp/tools/include/SDL2
+          cp /tmp/sdl2_mnt/SDL2.framework/SDL2 /tmp/tools/lib/libSDL2.dylib
+          install_name_tool -id /tmp/tools/lib/libSDL2.dylib /tmp/tools/lib/libSDL2.dylib
+          hdiutil detach /tmp/sdl2_mnt -quiet
+
+          gh release download 2.42.0 --repo yonaskolb/XcodeGen --pattern "xcodegen.zip" --dir /tmp
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_bin
+          cp /tmp/xcodegen_bin/xcodegen/bin/xcodegen /tmp/tools/bin/
+          chmod +x /tmp/tools/bin/xcodegen
+          echo "/tmp/tools/bin" >> $GITHUB_PATH
 
       - name: Download and extract portal2-bins.zip from Release
         env:
@@ -55,37 +65,48 @@ jobs:
       - name: Patch runtime for newer GCC/libstdc++ ABI and discover call roots
         env:
           PYTHONUNBUFFERED: "1"
-          CPATH: "/usr/local/include:/usr/local/include/freetype2:/usr/local/opt/freetype/include/freetype2:/usr/local/opt/sdl2/include"
-          LIBRARY_PATH: "/usr/local/lib:/usr/local/opt/freetype/lib:/usr/local/opt/sdl2/lib"
+          CPATH: "/tmp/tools/include:/usr/local/include:/usr/local/include/freetype2:/usr/local/opt/freetype/include/freetype2"
+          LIBRARY_PATH: "/tmp/tools/lib:/usr/local/lib:/usr/local/opt/freetype/lib"
+          DYLD_LIBRARY_PATH: "/tmp/tools/lib:/usr/local/lib:/usr/local/opt/freetype/lib"
           SDL_VIDEODRIVER: "dummy"
           SDL_AUDIODRIVER: "dummy"
         run: |
           mkdir -p /Users/runner/work/portal2-recomp/work/portal2-userdata work/portal2-userdata build/game
           python3 -u -c '
-          import glob
-
-          # 1. Zero-stub all unknown imported data objects (_ZTI*, _ZSt7nothrow, __libc_single_threaded, etc.)
           p = "runtime/libc.c"
           s = open(p).read()
-          target = """    fprintf(stderr, "unimplemented imported object: %s\\n", name);
+
+          # 1. Zero-stub all unknown imported data objects (_ZTI*, _ZSt7nothrow, __libc_single_threaded, etc.)
+          target1 = """    fprintf(stderr, "unimplemented imported object: %s\\n", name);
               return -1;"""
-          stub = """    fprintf(stderr, "zero-stubbing imported object: %s (size=%u)\\n", name, size);
+          stub1 = """    fprintf(stderr, "zero-stubbing imported object: %s (size=%u)\\n", name, size);
               memset(GPTR(address), 0, size);
               return 0;"""
-          assert target in s, "target block not found in libc.c"
-          open(p, "w").write(s.replace(target, stub, 1))
-          print("Patched runtime/libc.c!")
+          assert target1 in s, "target1 not found"
+          s = s.replace(target1, stub1, 1)
 
-          # 2. Implement __cxa_guard_acquire / __cxa_guard_release / __cxa_guard_abort for C++11 static locals
-          for path in sorted(glob.glob("runtime/*.[ch]") + glob.glob("tools/*.py")):
-              txt = open(path, errors="ignore").read()
-              if "__cxa_guard_acquire" in txt:
-                  print("=== Found __cxa_guard_acquire in", path, "===")
-                  lines = txt.splitlines()
-                  for idx, line in enumerate(lines):
-                      if "__cxa_guard_acquire" in line:
-                          s_i, e_i = max(0, idx - 5), min(len(lines), idx + 8)
-                          print("\n".join(f"{j+1}: {lines[j]}" for j in range(s_i, e_i)))
+          # 2. Implement __cxa_guard_acquire / __cxa_guard_release / __cxa_guard_abort in rt_libc_shim
+          target2 = """    if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);"""
+          stub2 = """    if (!strcmp(name, "__cxa_guard_acquire")) {
+                  a = argument(c, 0);
+                  rt_span(c, a, 8);
+                  c->eax = R8(a) ? 0u : 1u;
+              } else if (!strcmp(name, "__cxa_guard_release")) {
+                  a = argument(c, 0);
+                  rt_span(c, a, 8);
+                  W8(a, 1);
+                  c->eax = 0;
+              } else if (!strcmp(name, "__cxa_guard_abort")) {
+                  a = argument(c, 0);
+                  rt_span(c, a, 8);
+                  W8(a, 0);
+                  c->eax = 0;
+              } else if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);"""
+          assert target2 in s, "target2 not found"
+          s = s.replace(target2, stub2, 1)
+
+          open(p, "w").write(s)
+          print("Successfully patched runtime/libc.c for objects + __cxa_guard_*!")
           '
           python3 -u -c '
           p = "runtime/profile.c"
