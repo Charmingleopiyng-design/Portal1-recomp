@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-ios:
@@ -26,12 +26,6 @@ jobs:
           cp /tmp/sdl2_mnt/SDL2.framework/SDL2 /tmp/tools/lib/libSDL2.dylib
           install_name_tool -id /tmp/tools/lib/libSDL2.dylib /tmp/tools/lib/libSDL2.dylib
           hdiutil detach /tmp/sdl2_mnt -quiet
-
-          gh release download 2.42.0 --repo yonaskolb/XcodeGen --pattern "xcodegen.zip" --dir /tmp
-          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_bin
-          cp /tmp/xcodegen_bin/xcodegen/bin/xcodegen /tmp/tools/bin/
-          chmod +x /tmp/tools/bin/xcodegen
-          echo "/tmp/tools/bin" >> $GITHUB_PATH
 
       - name: Download and extract portal2-bins.zip from Release
         env:
@@ -62,7 +56,7 @@ jobs:
           }
           EOF
 
-      - name: Patch runtime & lifter (cs:[esi + eiz], _Z*, __cxa_guard_*, _Zn*/_Zd*)
+      - name: Fast Probe (fix cs:[esi + eiz] + C++ ABI & check startup)
         env:
           PYTHONUNBUFFERED: "1"
           CPATH: "/tmp/tools/include:/usr/local/include:/usr/local/include/freetype2:/usr/local/opt/freetype/include/freetype2"
@@ -75,7 +69,7 @@ jobs:
           python3 -u -c '
           import glob
 
-          # 1. Patch runtime/libc.c for all C++ objects, __cxa_guard_*, and _Zn*/_Zd*
+          # 1. Patch runtime/libc.c
           p = "runtime/libc.c"
           s = open(p).read()
           target1 = """    fprintf(stderr, "unimplemented imported object: %s\\n", name);
@@ -111,7 +105,7 @@ jobs:
           s = s.replace(target2, stub2, 1)
           open(p, "w").write(s)
 
-          # 2. Strip x86 zero-index " + eiz" and "cs:" prefix from Capstone op_str in tools/*.py
+          # 2. Fix cs:[esi + eiz] in lifter operand parsing across tools/*.py
           for py in sorted(glob.glob("tools/*.py")):
               t = open(py).read()
               if ".op_str" in t:
@@ -130,31 +124,26 @@ jobs:
           open(p, "w").writelines(out)
           '
           python3 -u tools/gameprep.py
-          python3 -u tools/discover_game.py --steps 500000 --timeout 60 || true
+          python3 -u tools/discover_game.py --steps 50 --timeout 30 2>&1 | tee /tmp/probe.log || true
           git checkout runtime/profile.c
-          git diff --stat config/game-roots.json || true
 
-      - name: Build iOS dependencies
-        run: |
-          chmod +x ios/deps/build.sh
-          ./ios/deps/build.sh device
+          echo "================ PROBE RESULT ================"
+          tail -n 35 /tmp/probe.log
+          echo "=============================================="
 
-      - name: Recompile and build unsigned iOS IPA (4 parallel jobs)
-        env:
-          PYTHONUNBUFFERED: "1"
-        run: |
-          python3 -u tools/build_ios.py --target device --opt 0 --jobs 4 || true
-          test -d build/ios/device/Portal2.app
+          if ! git diff --quiet config/game-roots.json; then
+            git config user.name "github-actions"
+            git config user.email "actions@github.com"
+            git add config/game-roots.json
+            git commit -m "Update discovered game-roots.json for build 25240193"
+            git push
+            echo "Saved new discovered roots to config/game-roots.json!"
+          fi
 
-      - name: Package Portal2.app into unsigned .ipa
-        run: |
-          mkdir -p /tmp/ipa_build/Payload
-          cp -R build/ios/device/Portal2.app /tmp/ipa_build/Payload/
-          cd /tmp/ipa_build && zip -qr "$GITHUB_WORKSPACE/Portal2-unsigned.ipa" Payload
-          ls -lh "$GITHUB_WORKSPACE/Portal2-unsigned.ipa"
-
-      - name: Upload unsigned IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: portal2-ios-ipa
-          path: Portal2-unsigned.ipa
+          if grep -qE "guest trap|unimplemented|game lift:|native runtime initialization failed" /tmp/probe.log; then
+            echo "PROBLEM FOUND ABOVE - paste the PROBE RESULT lines to Gemini!"
+          else
+            echo "================================================================"
+            echo "NO MORE PROBLEMS - CANCEL WORKFLOW NOW AND TELL GEMINI: MAKE THE FULL PATCH"
+            echo "================================================================"
+          fi
