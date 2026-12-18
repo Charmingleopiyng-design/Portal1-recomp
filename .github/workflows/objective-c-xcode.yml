@@ -22,7 +22,7 @@ jobs:
           mkdir -p /tmp/tools/include /tmp/tools/lib /tmp/tools/bin
           gh release download release-2.30.10 --repo libsdl-org/SDL --pattern "SDL2-2.30.10.dmg" --dir /tmp
           hdiutil attach /tmp/SDL2-2.30.10.dmg -mountpoint /tmp/sdl2_mnt -quiet
-          cp -R /tmp/sdl2_mnt/SDL2.framework/Headers /tmp/tools/include/SDL2
+          cp -R /tmp/sdl2_mnt/SDL2.framework/Headers/. /tmp/tools/include/SDL2/
           cp /tmp/sdl2_mnt/SDL2.framework/SDL2 /tmp/tools/lib/libSDL2.dylib
           install_name_tool -id /tmp/tools/lib/libSDL2.dylib /tmp/tools/lib/libSDL2.dylib
           hdiutil detach /tmp/sdl2_mnt -quiet
@@ -76,7 +76,6 @@ jobs:
           p = "runtime/libc.c"
           s = open(p).read()
 
-          # 1. Zero-stub all unknown imported data objects (_ZTI*, _ZSt7nothrow, __libc_single_threaded, etc.)
           target1 = """    fprintf(stderr, "unimplemented imported object: %s\\n", name);
               return -1;"""
           stub1 = """    fprintf(stderr, "zero-stubbing imported object: %s (size=%u)\\n", name, size);
@@ -85,7 +84,6 @@ jobs:
           assert target1 in s, "target1 not found"
           s = s.replace(target1, stub1, 1)
 
-          # 2. Implement __cxa_guard_acquire / __cxa_guard_release / __cxa_guard_abort in rt_libc_shim
           target2 = """    if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);"""
           stub2 = """    if (!strcmp(name, "__cxa_guard_acquire")) {
                   a = argument(c, 0);
