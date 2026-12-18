@@ -66,7 +66,7 @@ jobs:
           }
           EOF
 
-      - name: Patch runtime + neutralize libsteam_api.so constructors & run probe
+      - name: Patch runtime (C++ ABI + skip libsteam_api.so IPC constructors) & run probe
         env:
           PYTHONUNBUFFERED: "1"
           CPATH: "/tmp/tools/include:/usr/local/include:/usr/local/include/freetype2:/usr/local/opt/freetype/include/freetype2"
@@ -77,8 +77,6 @@ jobs:
         run: |
           mkdir -p /Users/runner/work/portal2-recomp/work/portal2-userdata work/portal2-userdata build/game
           python3 -u -c '
-          import glob
-
           # 1. Patch runtime/libc.c for all C++ objects, __cxa_guard_*, and _Zn*/_Zd*
           p = "runtime/libc.c"
           s = open(p).read()
@@ -115,15 +113,15 @@ jobs:
           s = s.replace(target2, stub2, 1)
           open(p, "w").write(s)
 
-          # 2. Neutralize libsteam_api.so constructors/uncompiled traps in runtime/vm.c or runtime/modules.c
-          for cfile in sorted(glob.glob("runtime/*.c")):
-              txt = open(cfile).read()
-              if "constructors)" in txt:
-                  print("=== Found constructors loop in", cfile, "===")
-                  for idx, line in enumerate(txt.splitlines(), 1):
-                      if "constructors)" in line:
-                          lines = txt.splitlines()
-                          print("\n".join(f"{j+1}: {lines[j]}" for j in range(max(0, idx-5), min(len(lines), idx+10))))
+          # 2. Skip libsteam_api.so Linux Steam-client IPC constructors (iOS uses runtime/steam.c)
+          m = "runtime/modules.c"
+          ms = open(m).read()
+          mtarget = """    fprintf(stderr, "initializing %s (%zu constructors)\\n", module->name, module->constructor_count);"""
+          mstub = """    if (!strcmp(module->name, "libsteam_api.so")) { state[index] = READY; ready[ready_count++] = index; return 0; }
+          """ + mtarget
+          assert mtarget in ms
+          open(m, "w").write(ms.replace(mtarget, mstub, 1))
+          print("Patched runtime/modules.c to bypass libsteam_api.so IPC constructors!")
           '
           python3 -u -c '
           p = "runtime/profile.c"
@@ -136,12 +134,6 @@ jobs:
           open(p, "w").writelines(out)
           '
           python3 -u tools/gameprep.py
-          python3 -u -c '
-          # Patch prepared libsteam_api.so init_array entries to point to a clean ret (0xc3) so Steam IPC constructors do not trap
-          import json, glob
-          for jf in glob.glob("work/**/libsteam_api.so*.json", recursive=True) + glob.glob("build/**/libsteam_api.so*.json", recursive=True):
-              print("Found prepared metadata:", jf)
-          '
           python3 -u tools/discover_game.py --steps 50 --timeout 30 2>&1 | tee /tmp/probe.log || true
           git checkout runtime/profile.c
 
