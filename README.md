@@ -2,4 +2,4 @@ Portal 2 Recomp Fork made possible for windows!
 I used GitHub workflows to create this project
 Yes, I did use ai but only a little bit just to fine up my very messy yml that i cleaned up with ai.
 I also ported it for a newer build of portal 2 as the older build it uses has a few bugs that this build fixes!
-Enjoy! (Needs own game files for  portal 2 build:25240193, put your portal2, bin, platform, and portal2_linux into the games app folder in files app, on my iphone, portal2)
+Enjoy! (Needs own game files for linux build of portal 2 build:25240193, put your portal2, bin, platform, and portal2_linux into the games app folder in files app, on my iphone, portal2)
