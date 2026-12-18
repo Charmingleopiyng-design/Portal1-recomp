@@ -15,21 +15,13 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install build tools (fast prebuilt binaries, ~15s)
+      - name: Install build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: |
-          mkdir -p /tmp/tools/include /tmp/tools/lib /tmp/tools/bin
-          curl -sL https://github.com -o /tmp/SDL2.dmg
-          hdiutil attach /tmp/SDL2.dmg -mountpoint /tmp/sdl2_mnt -quiet
-          cp -R /tmp/sdl2_mnt/SDL2.framework/Headers /tmp/tools/include/SDL2
-          cp /tmp/sdl2_mnt/SDL2.framework/SDL2 /tmp/tools/lib/libSDL2.dylib
-          install_name_tool -id /tmp/tools/lib/libSDL2.dylib /tmp/tools/lib/libSDL2.dylib
-          hdiutil detach /tmp/sdl2_mnt -quiet
-
-          curl -sL https://github.com -o /tmp/xcodegen.zip
-          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_bin
-          cp /tmp/xcodegen_bin/xcodegen/bin/xcodegen /tmp/tools/bin/
-          chmod +x /tmp/tools/bin/xcodegen
-          echo "/tmp/tools/bin" >> $GITHUB_PATH
+          brew link --overwrite freetype || true
+          brew install sdl2 xcodegen
 
       - name: Download and extract portal2-bins.zip from Release
         env:
@@ -63,9 +55,8 @@ jobs:
       - name: Patch runtime for newer GCC/libstdc++ ABI and discover call roots
         env:
           PYTHONUNBUFFERED: "1"
-          CPATH: "/tmp/tools/include:/usr/local/include:/usr/local/include/freetype2:/usr/local/opt/freetype/include/freetype2"
-          LIBRARY_PATH: "/tmp/tools/lib:/usr/local/lib:/usr/local/opt/freetype/lib"
-          DYLD_LIBRARY_PATH: "/tmp/tools/lib:/usr/local/lib:/usr/local/opt/freetype/lib"
+          CPATH: "/usr/local/include:/usr/local/include/freetype2:/usr/local/opt/freetype/include/freetype2:/usr/local/opt/sdl2/include"
+          LIBRARY_PATH: "/usr/local/lib:/usr/local/opt/freetype/lib:/usr/local/opt/sdl2/lib"
           SDL_VIDEODRIVER: "dummy"
           SDL_AUDIODRIVER: "dummy"
         run: |
@@ -85,15 +76,15 @@ jobs:
           open(p, "w").write(s.replace(target, stub, 1))
           print("Patched runtime/libc.c!")
 
-          # 2. Locate __cxa_guard_acquire in tools/ or runtime/ and inspect/patch it
-          for path in sorted(glob.glob("tools/**/*.py", recursive=True) + glob.glob("runtime/**/*.[ch]", recursive=True)):
+          # 2. Implement __cxa_guard_acquire / __cxa_guard_release / __cxa_guard_abort for C++11 static locals
+          for path in sorted(glob.glob("runtime/*.[ch]") + glob.glob("tools/*.py")):
               txt = open(path, errors="ignore").read()
               if "__cxa_guard_acquire" in txt:
                   print("=== Found __cxa_guard_acquire in", path, "===")
                   lines = txt.splitlines()
                   for idx, line in enumerate(lines):
                       if "__cxa_guard_acquire" in line:
-                          s_i, e_i = max(0, idx - 6), min(len(lines), idx + 10)
+                          s_i, e_i = max(0, idx - 5), min(len(lines), idx + 8)
                           print("\n".join(f"{j+1}: {lines[j]}" for j in range(s_i, e_i)))
           '
           python3 -u -c '
