@@ -85,7 +85,13 @@ jobs:
           s = s.replace(target1, stub1, 1)
 
           target2 = """    if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);"""
-          stub2 = """    if (!strcmp(name, "__cxa_guard_acquire")) {
+          stub2 = """    if (!strncmp(name, "_Zn", 3)) {
+                  a = argument(c, 0);
+                  c->eax = rt_alloc(a ? a : 1u);
+                  if (c->eax) memset(GPTR(c->eax), 0, a ? a : 1u);
+              } else if (!strncmp(name, "_Zd", 3)) {
+                  /* operator delete: guest heap blocks do not require host free */
+              } else if (!strcmp(name, "__cxa_guard_acquire")) {
                   a = argument(c, 0);
                   rt_span(c, a, 8);
                   c->eax = R8(a) ? 0u : 1u;
@@ -104,7 +110,7 @@ jobs:
           s = s.replace(target2, stub2, 1)
 
           open(p, "w").write(s)
-          print("Successfully patched runtime/libc.c for objects + __cxa_guard_*!")
+          print("Successfully patched runtime/libc.c for objects + __cxa_guard_* + _Zn*/_Zd*!")
           '
           python3 -u -c '
           p = "runtime/profile.c"
