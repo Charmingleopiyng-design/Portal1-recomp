@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   build-ios:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -90,7 +90,7 @@ jobs:
           build_py = build_py.replace("-game\\nportal2\\n", "-game\\nportal\\n")
           open("tools/build_ios.py", "w").write(build_py)
 
-          # 3. Patch runtime/libc.c for C++ ABI objects, __cxa_guard_*, C++ new/delete, and portal1-log.txt
+          # 3. Patch runtime/libc.c for C++ ABI objects, memalign/aligned_alloc, __cxa_guard_*, C++ new/delete, and portal1-log.txt
           p = "runtime/libc.c"
           s = open(p).read()
 
@@ -119,7 +119,16 @@ jobs:
           s = s.replace(target1, stub1, 1)
 
           target2 = """    if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);"""
-          stub2 = """    if (!strncmp(name, "_Zn", 3)) {
+          stub2 = """    if (!strcmp(name, "memalign") || !strcmp(name, "aligned_alloc")) {
+                  uint32_t al = argument(c, 0), sz = argument(c, 1);
+                  if (al < 16u) al = 16u;
+                  uint32_t raw = rt_alloc((sz ? sz : 1u) + al);
+                  c->eax = raw ? ((raw + al - 1u) & ~(al - 1u)) : 0u;
+              } else if (!strcmp(name, "valloc") || !strcmp(name, "pvalloc")) {
+                  uint32_t sz = argument(c, 0);
+                  uint32_t raw = rt_alloc((sz ? sz : 1u) + 4096u);
+                  c->eax = raw ? ((raw + 4095u) & ~4095u) : 0u;
+              } else if (!strncmp(name, "_Zn", 3)) {
                   a = argument(c, 0);
                   c->eax = rt_alloc(a ? a : 1u);
                   if (c->eax) memset(GPTR(c->eax), 0, a ? a : 1u);
@@ -151,7 +160,7 @@ jobs:
           """ + mtarget
           assert mtarget in ms
           open(m, "w").write(ms.replace(mtarget, mstub, 1))
-          print("All Portal 1 build 19017868 patches applied successfully!")
+          print("All Portal 1 build 19017868 patches + memalign applied successfully!")
           '
           python3 -u tools/gameprep.py
 
@@ -164,7 +173,7 @@ jobs:
         env:
           PYTHONUNBUFFERED: "1"
         run: |
-          python3 -u tools/build_ios.py --target device --release --jobs 2 || true
+          python3 -u tools/build_ios.py --target device --release --jobs 4 || true
           test -d build/ios/device/Portal2.app
 
       - name: Package Portal1.app and prep.zip into artifacts
