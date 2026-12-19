@@ -198,7 +198,6 @@ jobs:
           """
           s = s.replace("#include <unistd.h>", log_ctor, 1)
 
-Use code with caution.
 target1 = """    fprintf(stderr, "unimplemented imported object: %s\n", name);
 return -1;"""
 stub1 = """    fprintf(stderr, "zero-stubbing imported object: %s (size=%u)\n", name, size);
