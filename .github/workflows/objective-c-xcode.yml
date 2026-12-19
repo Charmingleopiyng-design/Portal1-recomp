@@ -60,7 +60,15 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           python3 -u -c '
-          # 1. Switch src/main.c, ios/main_ios.c, tools/build_ios.py, and Info.plist.in from Portal 2 -> Portal 1
+          # 1. Guard None symbols (STN_UNDEF) in tools/elfprep.py for Portal 1 libmimalloc.so
+          ep = "tools/elfprep.py"
+          es = open(ep).read()
+          etarget = "        local = sym[\x27bind\x27] == 0 or (sym[\x27shndx\x27] != 0 and (symbolic or sym.get(\x27visibility\x27, 0) in (1, 2, 3)))"
+          estub = "        if sym is None: sym = {\x27bind\x27: 0, \x27shndx\x27: 0, \x27visibility\x27: 0, \x27name\x27: \x27\x27, \x27value\x27: 0}\n" + etarget
+          assert etarget in es
+          open(ep, "w").write(es.replace(etarget, estub, 1))
+
+          # 2. Switch src/main.c, ios/main_ios.c, and tools/build_ios.py from Portal 2 -> Portal 1
           main_c = open("src/main.c").read().replace("portal2_linux", "hl2_linux")
           open("src/main.c", "w").write(main_c)
 
@@ -72,7 +80,7 @@ jobs:
           build_py = build_py.replace("-game\\nportal2\\n", "-game\\nportal\\n")
           open("tools/build_ios.py", "w").write(build_py)
 
-          # 2. Patch runtime/libc.c for C++ ABI objects, __cxa_guard_*, C++ new/delete, and portal1-log.txt
+          # 3. Patch runtime/libc.c for C++ ABI objects, __cxa_guard_*, C++ new/delete, and portal1-log.txt
           p = "runtime/libc.c"
           s = open(p).read()
 
@@ -125,7 +133,7 @@ jobs:
           s = s.replace(target2, stub2, 1)
           open(p, "w").write(s)
 
-          # 3. Skip libsteam_api.so Linux Steam-client IPC constructors
+          # 4. Skip libsteam_api.so Linux Steam-client IPC constructors
           m = "runtime/modules.c"
           ms = open(m).read()
           mtarget = """    fprintf(stderr, "initializing %s (%zu constructors)\\n", module->name, module->constructor_count);"""
