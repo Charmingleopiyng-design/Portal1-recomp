@@ -90,7 +90,7 @@ jobs:
           build_py = build_py.replace("-game\\nportal2\\n", "-game\\nportal\\n")
           open("tools/build_ios.py", "w").write(build_py)
 
-          # 3. Patch runtime/libc.c for C++ ABI objects, memalign/aligned_alloc, __cxa_guard_*, C++ new/delete, and portal1-log.txt
+          # 3. Patch runtime/libc.c with all C++ ABI objects, memalign, full glibc _chk fortify suite, and portal1-log.txt
           p = "runtime/libc.c"
           s = open(p).read()
 
@@ -107,87 +107,245 @@ jobs:
                   fprintf(stderr, "=== Portal 1 iOS Log Started ===\\n");
               }
           }
+
+          static int p1_guest_vsnprintf(CPU *c, char *out, size_t cap, const char *fmt, uint32_t ap) {
+              size_t pos = 0;
+              #define P1_PUT(ch) do { if (cap && pos + 1 < cap) out[pos] = (ch); ++pos; } while (0)
+              for (const char *f = fmt; *f; ++f) {
+                  if (*f != \x27%\x27) { P1_PUT(*f); continue; }
+                  const char *start = f++;
+                  if (*f == \x27%\x27) { P1_PUT(\x27%\x27); continue; }
+                  char spec[64]; size_t sp = 0; spec[sp++] = \x27%\x27;
+                  while (*f && strchr("-+ #0", *f) && sp + 8 < sizeof(spec)) spec[sp++] = *f++;
+                  if (*f == \x27*\x27) {
+                      int w = (int32_t)R32(ap); ap += 4;
+                      sp += (size_t)snprintf(spec + sp, sizeof(spec) - sp, "%d", w);
+                      ++f;
+                  } else {
+                      while (*f >= \x270\x27 && *f <= \x279\x27 && sp + 8 < sizeof(spec)) spec[sp++] = *f++;
+                  }
+                  if (*f == \x27.\x27) {
+                      if (sp + 8 < sizeof(spec)) spec[sp++] = *f++;
+                      if (*f == \x27*\x27) {
+                          int pr = (int32_t)R32(ap); ap += 4;
+                          sp += (size_t)snprintf(spec + sp, sizeof(spec) - sp, "%d", pr);
+                          ++f;
+                      } else {
+                          while (*f >= \x270\x27 && *f <= \x279\x27 && sp + 8 < sizeof(spec)) spec[sp++] = *f++;
+                      }
+                  }
+                  int is_ll = 0, is_h = 0, is_hh = 0;
+                  if (*f == \x27l\x27) { ++f; if (*f == \x27l\x27) { is_ll = 1; ++f; } }
+                  else if (*f == \x27h\x27) { ++f; if (*f == \x27h\x27) { is_hh = 1; ++f; } else is_h = 1; }
+                  else if (*f == \x27z\x27 || *f == \x27t\x27 || *f == \x27j\x27) { if (*f == \x27j\x27) is_ll = 1; ++f; }
+                  char conv = *f;
+                  if (!conv) break;
+                  char tmp[512]; tmp[0] = 0;
+                  if (conv == \x27s\x27) {
+                      uint32_t ptr = R32(ap); ap += 4;
+                      const char *str = ptr ? (const char *)GPTR(ptr) : "(null)";
+                      spec[sp++] = \x27s\x27; spec[sp] = 0;
+                      int n = snprintf(tmp, sizeof(tmp), spec, str);
+                      for (int i = 0; i < n && tmp[i]; ++i) P1_PUT(tmp[i]);
+                  } else if (conv == \x27d\x27 || conv == \x27i\x27) {
+                      if (is_ll) {
+                          int64_t v = (int64_t)(((uint64_t)R32(ap + 4) << 32) | R32(ap)); ap += 8;
+                          spec[sp++] = \x27l\x27; spec[sp++] = \x27l\x27; spec[sp++] = conv; spec[sp] = 0;
+                          snprintf(tmp, sizeof(tmp), spec, (long long)v);
+                      } else {
+                          int32_t v = (int32_t)R32(ap); ap += 4;
+                          if (is_hh) v = (int8_t)v; else if (is_h) v = (int16_t)v;
+                          spec[sp++] = conv; spec[sp] = 0;
+                          snprintf(tmp, sizeof(tmp), spec, (int)v);
+                      }
+                      for (size_t i = 0; tmp[i]; ++i) P1_PUT(tmp[i]);
+                  } else if (conv == \x27u\x27 || conv == \x27x\x27 || conv == \x27X\x27 || conv == \x27o\x27) {
+                      if (is_ll) {
+                          uint64_t v = ((uint64_t)R32(ap + 4) << 32) | R32(ap); ap += 8;
+                          spec[sp++] = \x27l\x27; spec[sp++] = \x27l\x27; spec[sp++] = conv; spec[sp] = 0;
+                          snprintf(tmp, sizeof(tmp), spec, (unsigned long long)v);
+                      } else {
+                          uint32_t v = R32(ap); ap += 4;
+                          if (is_hh) v = (uint8_t)v; else if (is_h) v = (uint16_t)v;
+                          spec[sp++] = conv; spec[sp] = 0;
+                          snprintf(tmp, sizeof(tmp), spec, (unsigned int)v);
+                      }
+                      for (size_t i = 0; tmp[i]; ++i) P1_PUT(tmp[i]);
+                  } else if (conv == \x27p\x27) {
+                      uint32_t v = R32(ap); ap += 4;
+                      snprintf(tmp, sizeof(tmp), "0x%x", v);
+                      for (size_t i = 0; tmp[i]; ++i) P1_PUT(tmp[i]);
+                  } else if (conv == \x27c\x27) {
+                      int ch = (int)R32(ap); ap += 4;
+                      P1_PUT((char)ch);
+                  } else if (conv == \x27f\x27 || conv == \x27F\x27 || conv == \x27e\x27 || conv == \x27E\x27 || conv == \x27g\x27 || conv == \x27G\x27 || conv == \x27a\x27 || conv == \x27A\x27) {
+                      uint64_t bits = ((uint64_t)R32(ap + 4) << 32) | R32(ap); ap += 8;
+                      double dv; memcpy(&dv, &bits, sizeof(dv));
+                      spec[sp++] = conv; spec[sp] = 0;
+                      snprintf(tmp, sizeof(tmp), spec, dv);
+                      for (size_t i = 0; tmp[i]; ++i) P1_PUT(tmp[i]);
+                  } else if (conv == \x27n\x27) {
+                      uint32_t ptr = R32(ap); ap += 4;
+                      if (ptr) W32(ptr, (uint32_t)pos);
+                  } else {
+                      for (const char *q = start; q <= f; ++q) P1_PUT(*q);
+                  }
+              }
+              if (cap) out[pos < cap ? pos : cap - 1] = 0;
+              #undef P1_PUT
+              return (int)pos;
+          }
           """
           s = s.replace("#include <unistd.h>", log_ctor, 1)
 
-          target1 = """    fprintf(stderr, "unimplemented imported object: %s\\n", name);
-              return -1;"""
-          stub1 = """    fprintf(stderr, "zero-stubbing imported object: %s (size=%u)\\n", name, size);
-              memset(GPTR(address), 0, size);
-              return 0;"""
-          assert target1 in s
-          s = s.replace(target1, stub1, 1)
-
-          target2 = """    if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);"""
-          stub2 = """    if (!strcmp(name, "memalign") || !strcmp(name, "aligned_alloc")) {
-                  uint32_t al = argument(c, 0), sz = argument(c, 1);
-                  if (al < 16u) al = 16u;
-                  uint32_t raw = rt_alloc((sz ? sz : 1u) + al);
-                  c->eax = raw ? ((raw + al - 1u) & ~(al - 1u)) : 0u;
-              } else if (!strcmp(name, "valloc") || !strcmp(name, "pvalloc")) {
-                  uint32_t sz = argument(c, 0);
-                  uint32_t raw = rt_alloc((sz ? sz : 1u) + 4096u);
-                  c->eax = raw ? ((raw + 4095u) & ~4095u) : 0u;
-              } else if (!strncmp(name, "_Zn", 3)) {
-                  a = argument(c, 0);
-                  c->eax = rt_alloc(a ? a : 1u);
-                  if (c->eax) memset(GPTR(c->eax), 0, a ? a : 1u);
-              } else if (!strncmp(name, "_Zd", 3)) {
-              } else if (!strcmp(name, "__cxa_guard_acquire")) {
-                  a = argument(c, 0);
-                  rt_span(c, a, 8);
-                  c->eax = R8(a) ? 0u : 1u;
-              } else if (!strcmp(name, "__cxa_guard_release")) {
-                  a = argument(c, 0);
-                  rt_span(c, a, 8);
-                  W8(a, 1);
-                  c->eax = 0;
-              } else if (!strcmp(name, "__cxa_guard_abort")) {
-                  a = argument(c, 0);
-                  rt_span(c, a, 8);
-                  W8(a, 0);
-                  c->eax = 0;
-              } else if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);"""
-          assert target2 in s
-          s = s.replace(target2, stub2, 1)
-          open(p, "w").write(s)
-
-          # 4. Skip libsteam_api.so Linux Steam-client IPC constructors
-          m = "runtime/modules.c"
-          ms = open(m).read()
-          mtarget = """    fprintf(stderr, "initializing %s (%zu constructors)\\n", module->name, module->constructor_count);"""
-          mstub = """    if (!strcmp(module->name, "libsteam_api.so")) { state[index] = READY; ready[ready_count++] = index; return 0; }
-          """ + mtarget
-          assert mtarget in ms
-          open(m, "w").write(ms.replace(mtarget, mstub, 1))
-          print("All Portal 1 build 19017868 patches + memalign applied successfully!")
-          '
-          python3 -u tools/gameprep.py
-
-      - name: Build iOS dependencies (FreeType, SDL2, gl4es)
-        run: |
-          chmod +x ios/deps/build.sh
-          ./ios/deps/build.sh device
-
-      - name: Recompile and build optimized release Portal 1 IPA
-        env:
-          PYTHONUNBUFFERED: "1"
-        run: |
-          python3 -u tools/build_ios.py --target device --release --jobs 4 || true
-          test -d build/ios/device/Portal2.app
-
-      - name: Package Portal1.app and prep.zip into artifacts
-        run: |
-          mkdir -p /tmp/ipa_build/Payload
-          cp -R build/ios/device/Portal2.app /tmp/ipa_build/Payload/Portal1.app
-          cd /tmp/ipa_build && zip -qr "$GITHUB_WORKSPACE/Portal1-unsigned.ipa" Payload
-          cd "$GITHUB_WORKSPACE/build/game" && zip -qr "$GITHUB_WORKSPACE/prep.zip" prep
-          ls -lh "$GITHUB_WORKSPACE/Portal1-unsigned.ipa" "$GITHUB_WORKSPACE/prep.zip"
-
-      - name: Upload Portal 1 IPA and prep artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: portal1-ios-release
-          path: |
-            Portal1-unsigned.ipa
-            prep.zip
+Use code with caution.
+target1 = """    fprintf(stderr, "unimplemented imported object: %s\n", name);
+return -1;"""
+stub1 = """    fprintf(stderr, "zero-stubbing imported object: %s (size=%u)\n", name, size);
+memset(GPTR(address), 0, size);
+return 0;"""
+assert target1 in s
+s = s.replace(target1, stub1, 1)
+target2 = """    if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);"""
+stub2 = """    if (!strcmp(name, "__printf_chk") || !strcmp(name, "__vprintf_chk")) {
+const char *fmt = string(c, argument(c, 1));
+uint32_t ap = !strcmp(name, "__vprintf_chk") ? argument(c, 2) : (c->esp + 12);
+char buf[4096]; int n_out = p1_guest_vsnprintf(c, buf, sizeof(buf), fmt, ap);
+fputs(buf, stdout); c->eax = (uint32_t)n_out;
+} else if (!strcmp(name, "__fprintf_chk") || !strcmp(name, "__vfprintf_chk")) {
+Stream *st = lookup(c, argument(c, 0), 0);
+const char *fmt = string(c, argument(c, 2));
+uint32_t ap = !strcmp(name, "__vfprintf_chk") ? argument(c, 3) : (c->esp + 16);
+char buf[4096]; int n_out = p1_guest_vsnprintf(c, buf, sizeof(buf), fmt, ap);
+fputs(buf, st->file); c->eax = (uint32_t)n_out;
+} else if (!strcmp(name, "__sprintf_chk") || !strcmp(name, "__vsprintf_chk")) {
+uint32_t dst = argument(c, 0);
+const char *fmt = string(c, argument(c, 3));
+uint32_t ap = !strcmp(name, "__vsprintf_chk") ? argument(c, 4) : (c->esp + 20);
+int n_out = p1_guest_vsnprintf(c, (char *)GPTR(dst), 65536, fmt, ap);
+c->eax = (uint32_t)n_out;
+} else if (!strcmp(name, "__snprintf_chk") || !strcmp(name, "__vsnprintf_chk")) {
+uint32_t dst = argument(c, 0), maxlen = argument(c, 1);
+const char *fmt = string(c, argument(c, 4));
+uint32_t ap = !strcmp(name, "__vsnprintf_chk") ? argument(c, 5) : (c->esp + 24);
+if (maxlen) rt_write_span(c, dst, maxlen);
+int n_out = p1_guest_vsnprintf(c, maxlen ? (char *)GPTR(dst) : NULL, maxlen, fmt, ap);
+c->eax = (uint32_t)n_out;
+} else if (!strcmp(name, "__memcpy_chk") || !strcmp(name, "__memmove_chk")) {
+uint32_t dst = argument(c, 0), src = argument(c, 1), len = argument(c, 2);
+if (len) { rt_write_span(c, dst, len); rt_span(c, src, len); memmove(GPTR(dst), GPTR(src), len); }
+c->eax = dst;
+} else if (!strcmp(name, "__memset_chk")) {
+uint32_t dst = argument(c, 0), len = argument(c, 2);
+if (len) { rt_write_span(c, dst, len); memset(GPTR(dst), (int)argument(c, 1), len); }
+c->eax = dst;
+} else if (!strcmp(name, "__strcpy_chk") || !strcmp(name, "__stpcpy_chk")) {
+uint32_t dst = argument(c, 0), src = argument(c, 1);
+uint32_t len = rt_string_length(c, src) + 1;
+rt_write_span(c, dst, len); memmove(GPTR(dst), GPTR(src), len);
+c->eax = !strcmp(name, "__stpcpy_chk") ? (dst + len - 1) : dst;
+} else if (!strcmp(name, "__strncpy_chk")) {
+uint32_t dst = argument(c, 0), src = argument(c, 1), len = argument(c, 2);
+if (len) {
+rt_write_span(c, dst, len);
+uint32_t sl = 0;
+while (sl < len) { rt_span(c, src, sl + 1); if (!R8(src + sl)) break; ++sl; }
+if (sl) memmove(GPTR(dst), GPTR(src), sl);
+if (sl < len) memset((char *)GPTR(dst) + sl, 0, len - sl);
+}
+c->eax = dst;
+} else if (!strcmp(name, "__strcat_chk") || !strcmp(name, "__strncat_chk")) {
+uint32_t dst = argument(c, 0), src = argument(c, 1);
+uint32_t dl = rt_string_length(c, dst), cnt = 0;
+uint32_t lim = !strcmp(name, "__strcat_chk") ? UINT32_MAX : argument(c, 2);
+while (cnt < lim) { rt_span(c, src, cnt + 1); if (!R8(src + cnt)) break; ++cnt; }
+rt_write_span(c, dst, (uint64_t)dl + cnt + 1);
+memmove(GPTR(dst + dl), GPTR(src), cnt); W8(dst + dl + cnt, 0); c->eax = dst;
+} else if (!strcmp(name, "__read_chk")) {
+int fd = (int32_t)argument(c, 0); uint32_t buf = argument(c, 1), nb = argument(c, 2);
+ssize_t r = read(fd, rt_write_span(c, buf, nb), nb);
+if (r < 0) save_errno(c);
+c->eax = (uint32_t)r;
+} else if (!strcmp(name, "__fread_chk")) {
+uint32_t buf = argument(c, 0), sz = argument(c, 2), cnt = argument(c, 3);
+Stream *st = lookup(c, argument(c, 4), 0);
+size_t r = fread(rt_write_span(c, buf, (uint64_t)sz * cnt), sz, cnt, st->file);
+if (r < cnt && ferror(st->file)) save_errno(c);
+c->eax = (uint32_t)r;
+} else if (!strcmp(name, "__fgets_chk")) {
+uint32_t buf = argument(c, 0), nb = argument(c, 2);
+Stream *st = lookup(c, argument(c, 3), 0);
+char *r = fgets(rt_write_span(c, buf, nb), (int)nb, st->file);
+if (!r && ferror(st->file)) save_errno(c);
+c->eax = r ? buf : 0;
+} else if (!strcmp(name, "__fdelt_chk") || !strcmp(name, "__fdelt_warn")) {
+c->eax = argument(c, 0) / 32u;
+} else if (!strcmp(name, "__stack_chk_fail") || !strcmp(name, "__stack_chk_fail_local")) {
+rt_trap(c, c->eip, "stack smashing detected");
+} else if (!strcmp(name, "memalign") || !strcmp(name, "aligned_alloc")) {
+uint32_t al = argument(c, 0), sz = argument(c, 1);
+if (al < 16u) al = 16u;
+uint32_t raw = rt_alloc((sz ? sz : 1u) + al);
+c->eax = raw ? ((raw + al - 1u) & ~(al - 1u)) : 0u;
+} else if (!strcmp(name, "valloc") || !strcmp(name, "pvalloc")) {
+uint32_t sz = argument(c, 0);
+uint32_t raw = rt_alloc((sz ? sz : 1u) + 4096u);
+c->eax = raw ? ((raw + 4095u) & ~4095u) : 0u;
+} else if (!strncmp(name, "_Zn", 3)) {
+a = argument(c, 0);
+c->eax = rt_alloc(a ? a : 1u);
+if (c->eax) memset(GPTR(c->eax), 0, a ? a : 1u);
+} else if (!strncmp(name, "_Zd", 3)) {
+} else if (!strcmp(name, "__cxa_guard_acquire")) {
+a = argument(c, 0);
+rt_span(c, a, 8);
+c->eax = R8(a) ? 0u : 1u;
+} else if (!strcmp(name, "__cxa_guard_release")) {
+a = argument(c, 0);
+rt_span(c, a, 8);
+W8(a, 1);
+c->eax = 0;
+} else if (!strcmp(name, "__cxa_guard_abort")) {
+a = argument(c, 0);
+rt_span(c, a, 8);
+W8(a, 0);
+c->eax = 0;
+} else if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);"""
+assert target2 in s
+s = s.replace(target2, stub2, 1)
+open(p, "w").write(s)
+# 4. Skip libsteam_api.so Linux Steam-client IPC constructors
+m = "runtime/modules.c"
+ms = open(m).read()
+mtarget = """    fprintf(stderr, "initializing %s (%zu constructors)\n", module->name, module->constructor_count);"""
+mstub = """    if (!strcmp(module->name, "libsteam_api.so")) { state[index] = READY; ready[ready_count++] = index; return 0; }
+""" + mtarget
+assert mtarget in ms
+open(m, "w").write(ms.replace(mtarget, mstub, 1))
+print("All Portal 1 build 19017868 patches + full _chk fortify suite applied successfully!")
+'
+python3 -u tools/gameprep.py
+- name: Build iOS dependencies (FreeType, SDL2, gl4es)
+run: |
+chmod +x ios/deps/build.sh
+./ios/deps/build.sh device
+- name: Recompile and build optimized release Portal 1 IPA
+env:
+PYTHONUNBUFFERED: "1"
+run: |
+python3 -u tools/build_ios.py --target device --release --jobs 4 || true
+test -d build/ios/device/Portal2.app
+- name: Package Portal1.app and prep.zip into artifacts
+run: |
+mkdir -p /tmp/ipa_build/Payload
+cp -R build/ios/device/Portal2.app /tmp/ipa_build/Payload/Portal1.app
+cd /tmp/ipa_build && zip -qr "$GITHUB_WORKSPACE/Portal1-unsigned.ipa" Payload
+cd "$GITHUB_WORKSPACE/build/game" && zip -qr "$GITHUB_WORKSPACE/prep.zip" prep
+ls -lh "$GITHUB_WORKSPACE/Portal1-unsigned.ipa" "$GITHUB_WORKSPACE/prep.zip"
+- name: Upload Portal 1 IPA and prep artifacts
+uses: actions/upload-artifact@v4
+with:
+name: portal1-ios-release
+path: |
+Portal1-unsigned.ipa
+prep.zip
