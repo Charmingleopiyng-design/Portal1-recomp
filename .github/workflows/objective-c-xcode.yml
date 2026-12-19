@@ -60,7 +60,7 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           python3 -u -c '
-          # 1. Guard None symbols (STN_UNDEF) and R_386_TLS_TPOFF (14) in tools/elfprep.py
+          # 1. Guard None symbols (STN_UNDEF) and unsupported relocations in tools/elfprep.py
           ep = "tools/elfprep.py"
           el = open(ep).readlines()
           new_el = []
@@ -75,9 +75,12 @@ jobs:
               new_el.append(line)
           open(ep, "w").writelines(new_el)
 
-          # 2. Switch src/main.c, ios/main_ios.c, and tools/build_ios.py from Portal 2 -> Portal 1
+          # 2. Switch src/main.c, tools/build_game.py, ios/main_ios.c, and tools/build_ios.py from Portal 2 -> Portal 1
           main_c = open("src/main.c").read().replace("portal2_linux", "hl2_linux")
           open("src/main.c", "w").write(main_c)
+
+          bg = open("tools/build_game.py").read().replace("portal2_linux", "hl2_linux")
+          open("tools/build_game.py", "w").write(bg)
 
           ios_c = open("ios/main_ios.c").read().replace("\"620\"", "\"400\"").replace("portal2-userdata", "portal1-userdata")
           open("ios/main_ios.c", "w").write(ios_c)
@@ -179,4 +182,3 @@ jobs:
           path: |
             Portal1-unsigned.ipa
             prep.zip
-
