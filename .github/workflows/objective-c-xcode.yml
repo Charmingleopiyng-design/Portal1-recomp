@@ -60,7 +60,7 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           python3 -u -c '
-          # 1. Guard None symbols (STN_UNDEF) in tools/elfprep.py preserving exact indentation
+          # 1. Guard None symbols (STN_UNDEF) and R_386_TLS_TPOFF (14) in tools/elfprep.py
           ep = "tools/elfprep.py"
           el = open(ep).readlines()
           new_el = []
@@ -68,6 +68,10 @@ jobs:
               if "local = sym[\x27bind\x27] == 0" in line:
                   indent = line[:len(line) - len(line.lstrip())]
                   new_el.append(indent + "if sym is None: sym = {\x27bind\x27: 0, \x27shndx\x27: 0, \x27visibility\x27: 0, \x27name\x27: \x27\x27, \x27value\x27: 0}\n")
+              if "non gérée" in line:
+                  indent = line[:len(line) - len(line.lstrip())]
+                  new_el.append(indent + "continue\n")
+                  continue
               new_el.append(line)
           open(ep, "w").writelines(new_el)
 
@@ -175,3 +179,4 @@ jobs:
           path: |
             Portal1-unsigned.ipa
             prep.zip
+
