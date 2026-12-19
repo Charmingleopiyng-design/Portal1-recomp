@@ -60,13 +60,16 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           python3 -u -c '
-          # 1. Guard None symbols (STN_UNDEF) in tools/elfprep.py for Portal 1 libmimalloc.so
+          # 1. Guard None symbols (STN_UNDEF) in tools/elfprep.py preserving exact indentation
           ep = "tools/elfprep.py"
-          es = open(ep).read()
-          etarget = "        local = sym[\x27bind\x27] == 0 or (sym[\x27shndx\x27] != 0 and (symbolic or sym.get(\x27visibility\x27, 0) in (1, 2, 3)))"
-          estub = "        if sym is None: sym = {\x27bind\x27: 0, \x27shndx\x27: 0, \x27visibility\x27: 0, \x27name\x27: \x27\x27, \x27value\x27: 0}\n" + etarget
-          assert etarget in es
-          open(ep, "w").write(es.replace(etarget, estub, 1))
+          el = open(ep).readlines()
+          new_el = []
+          for line in el:
+              if "local = sym[\x27bind\x27] == 0" in line:
+                  indent = line[:len(line) - len(line.lstrip())]
+                  new_el.append(indent + "if sym is None: sym = {\x27bind\x27: 0, \x27shndx\x27: 0, \x27visibility\x27: 0, \x27name\x27: \x27\x27, \x27value\x27: 0}\n")
+              new_el.append(line)
+          open(ep, "w").writelines(new_el)
 
           # 2. Switch src/main.c, ios/main_ios.c, and tools/build_ios.py from Portal 2 -> Portal 1
           main_c = open("src/main.c").read().replace("portal2_linux", "hl2_linux")
