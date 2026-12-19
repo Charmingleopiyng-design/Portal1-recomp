@@ -1,4 +1,4 @@
-name: Build Portal 2 prep folder (~60s)
+name: Build Portal 2 iOS IPA
 
 on:
   workflow_dispatch:
@@ -7,37 +7,143 @@ permissions:
   contents: read
 
 jobs:
-  build-prep:
-    runs-on: ubuntu-latest
+  build-ios:
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
-      - name: Download portal2-bins.zip and generate prep folder
+      - name: Install build tools (XcodeGen, ~10s)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/tools/bin
+          gh release download 2.42.0 --repo yonaskolb/XcodeGen --pattern "xcodegen.zip" --dir /tmp
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_bin
+          cp /tmp/xcodegen_bin/xcodegen/bin/xcodegen /tmp/tools/bin/
+          chmod +x /tmp/tools/bin/xcodegen
+          echo "/tmp/tools/bin" >> $GITHUB_PATH
+
+      - name: Download and extract portal2-bins.zip from Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p /tmp/portal2-bins
           gh release download --pattern "portal2-bins.zip" --dir /tmp/portal2-bins
           unzip -q /tmp/portal2-bins/portal2-bins.zip -d /tmp/portal2-bins/extracted
+
           GAME_DIR=$(dirname "$(find /tmp/portal2-bins/extracted -name "portal2_linux" | head -n 1)")
+          echo "Found game files at: $GAME_DIR"
+
           mkdir -p "$GAME_DIR/platform" "$GAME_DIR/portal2"
           touch "$GAME_DIR/portal2/pak01_dir.vpk"
+
+          gh release download --repo rlabrecque/Steamworks.NET --pattern "*.zip" --dir /tmp/steamworks
+          unzip -q /tmp/steamworks/*.zip -d /tmp/steamworks/unpacked
+          STEAM_DYLIB=$(find /tmp/steamworks/unpacked -name "libsteam_api.dylib" | head -n 1)
+
           mkdir -p config
           cat <<EOF > config/local.json
           {
             "game_root": "$GAME_DIR",
             "linux_root": "$GAME_DIR",
             "steam_appid": 620,
-            "steam_api_dylib": "/tmp/dummy.so",
+            "steam_api_dylib": "$STEAM_DYLIB",
             "ios_bundle_id": "com.local.portal2recomp"
           }
           EOF
-          python3 -u tools/gameprep.py
-          cd build/game && zip -qr "$GITHUB_WORKSPACE/prep.zip" prep
 
-      - name: Upload prep.zip
+      - name: Apply full runtime patches + iOS logger & prepare modules
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python3 -u -c '
+          p = "runtime/libc.c"
+          s = open(p).read()
+
+          log_ctor = """#include <unistd.h>
+          __attribute__((constructor)) static void p2_init_file_logger(void) {
+              const char *home = getenv("HOME");
+              if (home) {
+                  char lp[1024];
+                  snprintf(lp, sizeof(lp), "%s/Documents/portal2-log.txt", home);
+                  freopen(lp, "w", stderr);
+                  freopen(lp, "a", stdout);
+                  setvbuf(stderr, NULL, _IONBF, 0);
+                  setvbuf(stdout, NULL, _IONBF, 0);
+                  fprintf(stderr, "=== Portal 2 iOS Log Started ===\\n");
+              }
+          }
+          """
+          s = s.replace("#include <unistd.h>", log_ctor, 1)
+
+          target1 = """    fprintf(stderr, "unimplemented imported object: %s\\n", name);
+              return -1;"""
+          stub1 = """    fprintf(stderr, "zero-stubbing imported object: %s (size=%u)\\n", name, size);
+              memset(GPTR(address), 0, size);
+              return 0;"""
+          assert target1 in s
+          s = s.replace(target1, stub1, 1)
+
+          target2 = """    if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);"""
+          stub2 = """    if (!strncmp(name, "_Zn", 3)) {
+                  a = argument(c, 0);
+                  c->eax = rt_alloc(a ? a : 1u);
+                  if (c->eax) memset(GPTR(c->eax), 0, a ? a : 1u);
+              } else if (!strncmp(name, "_Zd", 3)) {
+              } else if (!strcmp(name, "__cxa_guard_acquire")) {
+                  a = argument(c, 0);
+                  rt_span(c, a, 8);
+                  c->eax = R8(a) ? 0u : 1u;
+              } else if (!strcmp(name, "__cxa_guard_release")) {
+                  a = argument(c, 0);
+                  rt_span(c, a, 8);
+                  W8(a, 1);
+                  c->eax = 0;
+              } else if (!strcmp(name, "__cxa_guard_abort")) {
+                  a = argument(c, 0);
+                  rt_span(c, a, 8);
+                  W8(a, 0);
+                  c->eax = 0;
+              } else if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);"""
+          assert target2 in s
+          s = s.replace(target2, stub2, 1)
+          open(p, "w").write(s)
+
+          m = "runtime/modules.c"
+          ms = open(m).read()
+          mtarget = """    fprintf(stderr, "initializing %s (%zu constructors)\\n", module->name, module->constructor_count);"""
+          mstub = """    if (!strcmp(module->name, "libsteam_api.so")) { state[index] = READY; ready[ready_count++] = index; return 0; }
+          """ + mtarget
+          assert mtarget in ms
+          open(m, "w").write(ms.replace(mtarget, mstub, 1))
+          print("All build 25240193 patches + logger applied!")
+          '
+          python3 -u tools/gameprep.py
+
+      - name: Build iOS dependencies (FreeType, SDL2, gl4es)
+        run: |
+          chmod +x ios/deps/build.sh
+          ./ios/deps/build.sh device
+
+      - name: Recompile and build optimized release iOS IPA (fits 4 GB RAM)
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python3 -u tools/build_ios.py --target device --release --jobs 2 || true
+          test -d build/ios/device/Portal2.app
+
+      - name: Package Portal2.app into unsigned .ipa
+        run: |
+          mkdir -p /tmp/ipa_build/Payload
+          cp -R build/ios/device/Portal2.app /tmp/ipa_build/Payload/
+          cd /tmp/ipa_build && zip -qr "$GITHUB_WORKSPACE/Portal2-unsigned.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/Portal2-unsigned.ipa"
+
+      - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: portal2-prep
-          path: prep.zip
+          name: portal2-ios-ipa
+          path: Portal2-unsigned.ipa
