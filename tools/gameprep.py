@@ -29,7 +29,12 @@ def plan(config):
     excluded = {
         'bsppack.so', 'crashhandler.so', 'dedicated.so', 'puzzlemaker_dll.so',
         'vrad_dll.so', 'vvis_dll.so', 'libsteam.so', 'libdxvk_d3d9.so',
-        'shaderapivk.so', 'libSDL2-2.0.so.0'
+        'shaderapivk.so', 'libSDL2-2.0.so.0',
+        # Desktop Chromium web-browser / VR / telemetry / authoring plugins not needed on iOS:
+        'libcef.so', 'libffmpegsumo.so', 'chromehtml.so', 'libharfbuzz.so',
+        'libfontconfig.so', 'libfreetype.so', 'libTelemetryX86.so',
+        'sourcevr.so', 'replay.so', 'video_webm.so', 'vtex_dll.so',
+        'gamepadui.so', 'bugreporter_filequeue.so', 'bugreporter_public.so'
     }
     by_name = {}
     for p in candidates:
@@ -73,3 +78,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
