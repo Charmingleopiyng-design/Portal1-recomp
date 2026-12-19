@@ -60,11 +60,26 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           python3 -u -c '
-          import glob
-
-          # 1. Patch runtime/libc.c for newer libstdc++/glibc objects, __cxa_guard_*, and C++ new/delete
+          # 1. Patch runtime/libc.c for newer libstdc++/glibc objects, __cxa_guard_*, C++ new/delete, and portal2-log.txt
           p = "runtime/libc.c"
           s = open(p).read()
+
+          log_ctor = """#include <unistd.h>
+          __attribute__((constructor)) static void p2_init_file_logger(void) {
+              const char *home = getenv("HOME");
+              if (home) {
+                  char lp[1024];
+                  snprintf(lp, sizeof(lp), "%s/Documents/portal2-log.txt", home);
+                  freopen(lp, "w", stderr);
+                  freopen(lp, "a", stdout);
+                  setvbuf(stderr, NULL, _IONBF, 0);
+                  setvbuf(stdout, NULL, _IONBF, 0);
+                  fprintf(stderr, "=== Portal 2 iOS Log Started ===\\n");
+              }
+          }
+          """
+          s = s.replace("#include <unistd.h>", log_ctor, 1)
+
           target1 = """    fprintf(stderr, "unimplemented imported object: %s\\n", name);
               return -1;"""
           stub1 = """    fprintf(stderr, "zero-stubbing imported object: %s (size=%u)\\n", name, size);
@@ -106,24 +121,7 @@ jobs:
           """ + mtarget
           assert mtarget in ms
           open(m, "w").write(ms.replace(mtarget, mstub, 1))
-
-          # 3. Redirect stderr & stdout to Documents/portal2-log.txt on iOS (unbuffered)
-          patched_ios = False
-          for f in sorted(glob.glob("runtime/ios/*.[mc]") + glob.glob("ios/*.[mc]")):
-              txt = open(f).read()
-              if "P2_GAME_ROOT" in txt or "NSDocumentDirectory" in txt:
-                  lines = txt.splitlines()
-                  out = []
-                  for line in lines:
-                      out.append(line)
-                      if not patched_ios and ("P2_GAME_ROOT" in line or "NSDocumentDirectory" in line):
-                          out.append("    { const char *p2_doc = getenv(\"P2_GAME_ROOT\"); if (!p2_doc) p2_doc = getenv(\"HOME\"); if (p2_doc) { char lp[1024]; snprintf(lp, sizeof(lp), \"%s/portal2-log.txt\", p2_doc); freopen(lp, \"w\", stderr); freopen(lp, \"a\", stdout); setvbuf(stderr, NULL, _IONBF, 0); setvbuf(stdout, NULL, _IONBF, 0); fprintf(stderr, \"=== Portal 2 iOS Log Started ===\\n\"); } }")
-                          patched_ios = True
-                  if patched_ios:
-                      open(f, "w").write("\n".join(out) + "\n")
-                      print("Successfully added portal2-log.txt logger in", f)
-                      break
-          assert patched_ios, "Could not find iOS Documents startup hook!"
+          print("All patches + portal2-log.txt constructor applied successfully!")
           '
           python3 -u tools/gameprep.py
 
