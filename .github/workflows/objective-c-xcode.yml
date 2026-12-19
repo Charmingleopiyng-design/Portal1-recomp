@@ -55,11 +55,13 @@ jobs:
           }
           EOF
 
-      - name: Apply full runtime patches for build 25240193 and prepare modules
+      - name: Apply full runtime patches + iOS portal2-log.txt logger & prepare modules
         env:
           PYTHONUNBUFFERED: "1"
         run: |
           python3 -u -c '
+          import glob
+
           # 1. Patch runtime/libc.c for newer libstdc++/glibc objects, __cxa_guard_*, and C++ new/delete
           p = "runtime/libc.c"
           s = open(p).read()
@@ -104,7 +106,24 @@ jobs:
           """ + mtarget
           assert mtarget in ms
           open(m, "w").write(ms.replace(mtarget, mstub, 1))
-          print("All build 25240193 runtime patches applied successfully!")
+
+          # 3. Redirect stderr & stdout to Documents/portal2-log.txt on iOS (unbuffered)
+          patched_ios = False
+          for f in sorted(glob.glob("runtime/ios/*.[mc]") + glob.glob("ios/*.[mc]")):
+              txt = open(f).read()
+              if "P2_GAME_ROOT" in txt or "NSDocumentDirectory" in txt:
+                  lines = txt.splitlines()
+                  out = []
+                  for line in lines:
+                      out.append(line)
+                      if not patched_ios and ("P2_GAME_ROOT" in line or "NSDocumentDirectory" in line):
+                          out.append("    { const char *p2_doc = getenv(\"P2_GAME_ROOT\"); if (!p2_doc) p2_doc = getenv(\"HOME\"); if (p2_doc) { char lp[1024]; snprintf(lp, sizeof(lp), \"%s/portal2-log.txt\", p2_doc); freopen(lp, \"w\", stderr); freopen(lp, \"a\", stdout); setvbuf(stderr, NULL, _IONBF, 0); setvbuf(stdout, NULL, _IONBF, 0); fprintf(stderr, \"=== Portal 2 iOS Log Started ===\\n\"); } }")
+                          patched_ios = True
+                  if patched_ios:
+                      open(f, "w").write("\n".join(out) + "\n")
+                      print("Successfully added portal2-log.txt logger in", f)
+                      break
+          assert patched_ios, "Could not find iOS Documents startup hook!"
           '
           python3 -u tools/gameprep.py
 
@@ -113,11 +132,11 @@ jobs:
           chmod +x ios/deps/build.sh
           ./ios/deps/build.sh device
 
-      - name: Recompile and build unsigned iOS IPA (4 parallel jobs)
+      - name: Recompile and build unsigned iOS IPA
         env:
           PYTHONUNBUFFERED: "1"
         run: |
-          python3 -u tools/build_ios.py --target device --opt 0 --jobs 4 || true
+          python3 -u tools/build_ios.py --target device --opt 0 --jobs 2 || true
           test -d build/ios/device/Portal2.app
 
       - name: Package Portal2.app into unsigned .ipa
