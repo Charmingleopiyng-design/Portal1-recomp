@@ -197,9 +197,10 @@ jobs:
           }
           """
           s = s.replace("#include <unistd.h>", log_ctor, 1)
-
-target1 = """    fprintf(stderr, "unimplemented imported object: %s\n", name);
-return -1;"""
+          t1 = '    fprintf(stderr, "unimplemented imported object: %s\\n", name);\n    return -1;'
+          r1 = '    fprintf(stderr, "zero-stubbing: %s\\n", name);\n    memset(GPTR(address), 0, size);\n    return 0;'
+          assert t1 in s
+          s = s.replace(t1, r1, 1)
 stub1 = """    fprintf(stderr, "zero-stubbing imported object: %s (size=%u)\n", name, size);
 memset(GPTR(address), 0, size);
 return 0;"""
