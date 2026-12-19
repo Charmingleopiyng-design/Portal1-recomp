@@ -10,15 +10,24 @@ from elfprep import Elf
 
 def plan(config):
     root = Path(config['linux_root'])
-    paths = sorted((root / 'bin/linux32').glob('*.so'))
-    paths += sorted((root / 'portal2/bin/linux32').glob('*.so'))
-    # Authoring tools, alternative Vulkan renderer and the optional legacy
-    # Steam client are outside the OpenGL game startup module set.
-    excluded = {'bsppack.so', 'crashhandler.so', 'dedicated.so', 'puzzlemaker_dll.so',
-                'vrad_dll.so', 'vvis_dll.so', 'libsteam.so', 'libdxvk_d3d9.so', 'shaderapivk.so'}
-    paths = [p for p in paths if p.name not in excluded]
+    candidates = (
+        sorted((root / 'bin/linux32').glob('*.so')) +
+        sorted((root / 'bin').glob('*.so')) +
+        sorted((root / 'portal/bin/linux32').glob('*.so')) +
+        sorted((root / 'portal/bin').glob('*.so')) +
+        sorted((root / 'hl2/bin/linux32').glob('*.so')) +
+        sorted((root / 'hl2/bin').glob('*.so'))
+    )
+    excluded = {
+        'bsppack.so', 'crashhandler.so', 'dedicated.so', 'puzzlemaker_dll.so',
+        'vrad_dll.so', 'vvis_dll.so', 'libsteam.so', 'libdxvk_d3d9.so',
+        'shaderapivk.so', 'libSDL2-2.0.so.0'
+    }
+    by_name = {}
+    for p in candidates:
+        if p.name not in excluded and p.name not in by_name:
+            by_name[p.name] = p
     order = ['libtier0.so', 'libvstdlib.so', 'libsteam_api.so', 'libtogl.so']
-    by_name = {p.name: p for p in paths}
     paths = [by_name.pop(name) for name in order if name in by_name] + sorted(by_name.values())
     result = []
     base = 0x10000000
@@ -26,10 +35,9 @@ def plan(config):
         module = Elf(p, base, len(result) + 1)
         extent = max(load[2] + load[5] for load in module.loads)
         result.append((p, base, extent))
-        # Preserve the existing two-library spike's guest addresses.
         step = 0x1000000 if len(result) <= 2 else 0x100000
         base = (base + extent + step - 1) & ~(step - 1)
-    p = root / 'portal2_linux'
+    p = root / 'hl2_linux'
     if p.is_file():
         module = Elf(p, base, len(result) + 1)
         extent = max(load[2] + load[5] for load in module.loads)
