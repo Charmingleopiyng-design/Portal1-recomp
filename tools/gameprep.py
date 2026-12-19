@@ -8,6 +8,14 @@ import sys
 from elfprep import Elf
 
 
+def is_elf32(path):
+    try:
+        with open(path, 'rb') as f:
+            return f.read(5) == b'\x7fELF\x01'
+    except OSError:
+        return False
+
+
 def plan(config):
     root = Path(config['linux_root'])
     candidates = (
@@ -25,7 +33,7 @@ def plan(config):
     }
     by_name = {}
     for p in candidates:
-        if p.name not in excluded and p.name not in by_name:
+        if p.name not in excluded and p.name not in by_name and is_elf32(p):
             by_name[p.name] = p
     order = ['libtier0.so', 'libvstdlib.so', 'libsteam_api.so', 'libtogl.so']
     paths = [by_name.pop(name) for name in order if name in by_name] + sorted(by_name.values())
@@ -38,7 +46,7 @@ def plan(config):
         step = 0x1000000 if len(result) <= 2 else 0x100000
         base = (base + extent + step - 1) & ~(step - 1)
     p = root / 'hl2_linux'
-    if p.is_file():
+    if p.is_file() and is_elf32(p):
         module = Elf(p, base, len(result) + 1)
         extent = max(load[2] + load[5] for load in module.loads)
         result.append((p, base, extent))
