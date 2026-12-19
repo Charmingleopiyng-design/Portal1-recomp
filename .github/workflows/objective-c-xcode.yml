@@ -15,7 +15,7 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install build tools (XcodeGen, ~10s)
+      - name: Install XcodeGen
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -26,7 +26,7 @@ jobs:
           chmod +x /tmp/tools/bin/xcodegen
           echo "/tmp/tools/bin" >> $GITHUB_PATH
 
-      - name: Download and extract portal1-bins.zip from Release
+      - name: Download portal1-bins.zip
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -40,6 +40,7 @@ jobs:
           mkdir -p "$GAME_DIR/platform" "$GAME_DIR/portal" "$GAME_DIR/hl2"
           touch "$GAME_DIR/portal/portal_pak_dir.vpk"
 
+          mkdir -p /tmp/steamworks
           gh release download --repo rlabrecque/Steamworks.NET --pattern "*.zip" --dir /tmp/steamworks
           unzip -q /tmp/steamworks/*.zip -d /tmp/steamworks/unpacked
           STEAM_DYLIB=$(find /tmp/steamworks/unpacked -name "libsteam_api.dylib" | head -n 1)
@@ -55,297 +56,275 @@ jobs:
           }
           EOF
 
-      - name: Patch runtime & game targets for Portal 1 (build 19017868)
+      - name: Patch runtime and prepare modules
         env:
           PYTHONUNBUFFERED: "1"
         run: |
-          python3 -u -c '
-          # 1. Guard None symbols (STN_UNDEF) and unsupported relocations in tools/elfprep.py
+          cat << 'EOF' > /tmp/patch_p1.py
           ep = "tools/elfprep.py"
-          el = open(ep).readlines()
           new_el = []
-          for line in el:
-              if "local = sym[\x27bind\x27] == 0" in line:
-                  indent = line[:len(line) - len(line.lstrip())]
-                  new_el.append(indent + "if sym is None: sym = {\x27bind\x27: 0, \x27shndx\x27: 0, \x27visibility\x27: 0, \x27name\x27: \x27\x27, \x27value\x27: 0}\n")
+          for line in open(ep):
+              if "local = sym['bind'] == 0" in line:
+                  ind = line[:len(line) - len(line.lstrip())]
+                  new_el.append(
+                      ind + "if sym is None: sym = {'bind':0,"
+                      "'shndx':0,'visibility':0,'name':'','value':0}\n"
+                  )
               if "non gérée" in line:
-                  indent = line[:len(line) - len(line.lstrip())]
-                  new_el.append(indent + "continue\n")
+                  ind = line[:len(line) - len(line.lstrip())]
+                  new_el.append(ind + "continue\n")
                   continue
               new_el.append(line)
           open(ep, "w").writelines(new_el)
 
-          # 2. Switch src/main.c, tools/build_game.py, ios/main_ios.c, and tools/build_ios.py from Portal 2 -> Portal 1
-          main_c = open("src/main.c").read().replace("portal2_linux", "hl2_linux")
-          open("src/main.c", "w").write(main_c)
+          open("src/main.c", "w").write(
+              open("src/main.c").read().replace("portal2_linux", "hl2_linux")
+          )
+          open("tools/build_game.py", "w").write(
+              open("tools/build_game.py").read().replace(
+                  "portal2_linux", "hl2_linux"
+              )
+          )
+          open("ios/main_ios.c", "w").write(
+              open("ios/main_ios.c").read()
+              .replace('"620"', '"400"')
+              .replace("portal2-userdata", "portal1-userdata")
+          )
+          bp = open("tools/build_ios.py").read()
+          bp = bp.replace("NAME='Portal 2'", "NAME='Portal 1'")
+          bp = bp.replace("-game\\nportal2\\n", "-game\\nportal\\n")
+          open("tools/build_ios.py", "w").write(bp)
 
-          bg = open("tools/build_game.py").read().replace("portal2_linux", "hl2_linux")
-          open("tools/build_game.py", "w").write(bg)
-
-          ios_c = open("ios/main_ios.c").read().replace("\"620\"", "\"400\"").replace("portal2-userdata", "portal1-userdata")
-          open("ios/main_ios.c", "w").write(ios_c)
-
-          build_py = open("tools/build_ios.py").read()
-          build_py = build_py.replace("NAME=\x27Portal 2\x27", "NAME=\x27Portal 1\x27")
-          build_py = build_py.replace("-game\\nportal2\\n", "-game\\nportal\\n")
-          open("tools/build_ios.py", "w").write(build_py)
-
-          # 3. Patch runtime/libc.c with all C++ ABI objects, memalign, full glibc _chk fortify suite, and portal1-log.txt
           p = "runtime/libc.c"
           s = open(p).read()
 
-          log_ctor = """#include <unistd.h>
-          __attribute__((constructor)) static void p1_init_file_logger(void) {
-              const char *home = getenv("HOME");
-              if (home) {
-                  char lp[1024];
-                  snprintf(lp, sizeof(lp), "%s/Documents/portal1-log.txt", home);
-                  freopen(lp, "w", stderr);
-                  freopen(lp, "a", stdout);
-                  setvbuf(stderr, NULL, _IONBF, 0);
-                  setvbuf(stdout, NULL, _IONBF, 0);
-                  fprintf(stderr, "=== Portal 1 iOS Log Started ===\\n");
-              }
-          }
+          hdr = (
+              '#include <unistd.h>\n'
+              '__attribute__((constructor)) static void p1_log_init(void) {\n'
+              '    const char *home = getenv("HOME");\n'
+              '    if (!home) return;\n'
+              '    char lp[1024];\n'
+              '    snprintf(lp, sizeof(lp), "%s/Documents/portal1-log.txt", home);\n'
+              '    freopen(lp, "w", stderr);\n'
+              '    freopen(lp, "a", stdout);\n'
+              '    setvbuf(stderr, NULL, _IONBF, 0);\n'
+              '    setvbuf(stdout, NULL, _IONBF, 0);\n'
+              '    fprintf(stderr, "=== Portal 1 iOS Log Started ===\\n");\n'
+              '}\n'
+              'static int p1_vsnprintf(CPU *c, char *out, size_t cap, const char *fmt, uint32_t ap) {\n'
+              '    size_t pos = 0;\n'
+              '    for (const char *f = fmt; *f; ++f) {\n'
+              '        if (*f != \'%\') { if (cap && pos + 1 < cap) out[pos] = *f; ++pos; continue; }\n'
+              '        const char *st = f++;\n'
+              '        if (*f == \'%\') { if (cap && pos + 1 < cap) out[pos] = \'%\'; ++pos; continue; }\n'
+              '        char spc[64]; size_t sp = 0; spc[sp++] = \'%\';\n'
+              '        while (*f && strchr("-+ #0", *f) && sp + 8 < sizeof(spc)) spc[sp++] = *f++;\n'
+              '        if (*f == \'*\') { int w = (int32_t)R32(ap); ap += 4; sp += (size_t)snprintf(spc + sp, sizeof(spc) - sp, "%d", w); ++f; }\n'
+              '        else { while (*f >= \'0\' && *f <= \'9\' && sp + 8 < sizeof(spc)) spc[sp++] = *f++; }\n'
+              '        if (*f == \'.\') {\n'
+              '            if (sp + 8 < sizeof(spc)) spc[sp++] = *f++;\n'
+              '            if (*f == \'*\') { int pr = (int32_t)R32(ap); ap += 4; sp += (size_t)snprintf(spc + sp, sizeof(spc) - sp, "%d", pr); ++f; }\n'
+              '            else { while (*f >= \'0\' && *f <= \'9\' && sp + 8 < sizeof(spc)) spc[sp++] = *f++; }\n'
+              '        }\n'
+              '        int is_ll = 0, is_h = 0, is_hh = 0;\n'
+              '        if (*f == \'l\') { ++f; if (*f == \'l\') { is_ll = 1; ++f; } }\n'
+              '        else if (*f == \'h\') { ++f; if (*f == \'h\') { is_hh = 1; ++f; } else is_h = 1; }\n'
+              '        else if (*f == \'z\' || *f == \'t\' || *f == \'j\') { if (*f == \'j\') is_ll = 1; ++f; }\n'
+              '        char cv = *f; if (!cv) break;\n'
+              '        char tmp[512]; tmp[0] = 0;\n'
+              '        if (cv == \'s\') {\n'
+              '            uint32_t ptr = R32(ap); ap += 4;\n'
+              '            const char *str = ptr ? (const char *)GPTR(ptr) : "(null)";\n'
+              '            spc[sp++] = \'s\'; spc[sp] = 0;\n'
+              '            int n = snprintf(tmp, sizeof(tmp), spc, str);\n'
+              '            for (int i = 0; i < n && tmp[i]; ++i) { if (cap && pos + 1 < cap) out[pos] = tmp[i]; ++pos; }\n'
+              '        } else if (cv == \'d\' || cv == \'i\') {\n'
+              '            if (is_ll) {\n'
+              '                int64_t v = (int64_t)(((uint64_t)R32(ap + 4) << 32) | R32(ap)); ap += 8;\n'
+              '                spc[sp++] = \'l\'; spc[sp++] = \'l\'; spc[sp++] = cv; spc[sp] = 0;\n'
+              '                snprintf(tmp, sizeof(tmp), spc, (long long)v);\n'
+              '            } else {\n'
+              '                int32_t v = (int32_t)R32(ap); ap += 4;\n'
+              '                if (is_hh) v = (int8_t)v; else if (is_h) v = (int16_t)v;\n'
+              '                spc[sp++] = cv; spc[sp] = 0;\n'
+              '                snprintf(tmp, sizeof(tmp), spc, (int)v);\n'
+              '            }\n'
+              '            for (size_t i = 0; tmp[i]; ++i) { if (cap && pos + 1 < cap) out[pos] = tmp[i]; ++pos; }\n'
+              '        } else if (cv == \'u\' || cv == \'x\' || cv == \'X\' || cv == \'o\') {\n'
+              '            if (is_ll) {\n'
+              '                uint64_t v = ((uint64_t)R32(ap + 4) << 32) | R32(ap); ap += 8;\n'
+              '                spc[sp++] = \'l\'; spc[sp++] = \'l\'; spc[sp++] = cv; spc[sp] = 0;\n'
+              '                snprintf(tmp, sizeof(tmp), spc, (unsigned long long)v);\n'
+              '            } else {\n'
+              '                uint32_t v = R32(ap); ap += 4;\n'
+              '                if (is_hh) v = (uint8_t)v; else if (is_h) v = (uint16_t)v;\n'
+              '                spc[sp++] = cv; spc[sp] = 0;\n'
+              '                snprintf(tmp, sizeof(tmp), spc, (unsigned int)v);\n'
+              '            }\n'
+              '            for (size_t i = 0; tmp[i]; ++i) { if (cap && pos + 1 < cap) out[pos] = tmp[i]; ++pos; }\n'
+              '        } else if (cv == \'p\') {\n'
+              '            uint32_t v = R32(ap); ap += 4;\n'
+              '            snprintf(tmp, sizeof(tmp), "0x%x", v);\n'
+              '            for (size_t i = 0; tmp[i]; ++i) { if (cap && pos + 1 < cap) out[pos] = tmp[i]; ++pos; }\n'
+              '        } else if (cv == \'c\') {\n'
+              '            if (cap && pos + 1 < cap) out[pos] = (char)R32(ap); ++pos; ap += 4;\n'
+              '        } else if (strchr("fFeEgGaA", cv)) {\n'
+              '            uint64_t bits = ((uint64_t)R32(ap + 4) << 32) | R32(ap); ap += 8;\n'
+              '            double dv; memcpy(&dv, &bits, sizeof(dv));\n'
+              '            spc[sp++] = cv; spc[sp] = 0;\n'
+              '            snprintf(tmp, sizeof(tmp), spc, dv);\n'
+              '            for (size_t i = 0; tmp[i]; ++i) { if (cap && pos + 1 < cap) out[pos] = tmp[i]; ++pos; }\n'
+              '        } else if (cv == \'n\') {\n'
+              '            uint32_t ptr = R32(ap); ap += 4; if (ptr) W32(ptr, (uint32_t)pos);\n'
+              '        } else {\n'
+              '            for (const char *q = st; q <= f; ++q) { if (cap && pos + 1 < cap) out[pos] = *q; ++pos; }\n'
+              '        }\n'
+              '    }\n'
+              '    if (cap) out[pos < cap ? pos : cap - 1] = 0;\n'
+              '    return (int)pos;\n'
+              '}\n'
+          )
+          s = s.replace("#include <unistd.h>", hdr, 1)
 
-          static int p1_guest_vsnprintf(CPU *c, char *out, size_t cap, const char *fmt, uint32_t ap) {
-              size_t pos = 0;
-              #define P1_PUT(ch) do { if (cap && pos + 1 < cap) out[pos] = (ch); ++pos; } while (0)
-              for (const char *f = fmt; *f; ++f) {
-                  if (*f != \x27%\x27) { P1_PUT(*f); continue; }
-                  const char *start = f++;
-                  if (*f == \x27%\x27) { P1_PUT(\x27%\x27); continue; }
-                  char spec[64]; size_t sp = 0; spec[sp++] = \x27%\x27;
-                  while (*f && strchr("-+ #0", *f) && sp + 8 < sizeof(spec)) spec[sp++] = *f++;
-                  if (*f == \x27*\x27) {
-                      int w = (int32_t)R32(ap); ap += 4;
-                      sp += (size_t)snprintf(spec + sp, sizeof(spec) - sp, "%d", w);
-                      ++f;
-                  } else {
-                      while (*f >= \x270\x27 && *f <= \x279\x27 && sp + 8 < sizeof(spec)) spec[sp++] = *f++;
-                  }
-                  if (*f == \x27.\x27) {
-                      if (sp + 8 < sizeof(spec)) spec[sp++] = *f++;
-                      if (*f == \x27*\x27) {
-                          int pr = (int32_t)R32(ap); ap += 4;
-                          sp += (size_t)snprintf(spec + sp, sizeof(spec) - sp, "%d", pr);
-                          ++f;
-                      } else {
-                          while (*f >= \x270\x27 && *f <= \x279\x27 && sp + 8 < sizeof(spec)) spec[sp++] = *f++;
-                      }
-                  }
-                  int is_ll = 0, is_h = 0, is_hh = 0;
-                  if (*f == \x27l\x27) { ++f; if (*f == \x27l\x27) { is_ll = 1; ++f; } }
-                  else if (*f == \x27h\x27) { ++f; if (*f == \x27h\x27) { is_hh = 1; ++f; } else is_h = 1; }
-                  else if (*f == \x27z\x27 || *f == \x27t\x27 || *f == \x27j\x27) { if (*f == \x27j\x27) is_ll = 1; ++f; }
-                  char conv = *f;
-                  if (!conv) break;
-                  char tmp[512]; tmp[0] = 0;
-                  if (conv == \x27s\x27) {
-                      uint32_t ptr = R32(ap); ap += 4;
-                      const char *str = ptr ? (const char *)GPTR(ptr) : "(null)";
-                      spec[sp++] = \x27s\x27; spec[sp] = 0;
-                      int n = snprintf(tmp, sizeof(tmp), spec, str);
-                      for (int i = 0; i < n && tmp[i]; ++i) P1_PUT(tmp[i]);
-                  } else if (conv == \x27d\x27 || conv == \x27i\x27) {
-                      if (is_ll) {
-                          int64_t v = (int64_t)(((uint64_t)R32(ap + 4) << 32) | R32(ap)); ap += 8;
-                          spec[sp++] = \x27l\x27; spec[sp++] = \x27l\x27; spec[sp++] = conv; spec[sp] = 0;
-                          snprintf(tmp, sizeof(tmp), spec, (long long)v);
-                      } else {
-                          int32_t v = (int32_t)R32(ap); ap += 4;
-                          if (is_hh) v = (int8_t)v; else if (is_h) v = (int16_t)v;
-                          spec[sp++] = conv; spec[sp] = 0;
-                          snprintf(tmp, sizeof(tmp), spec, (int)v);
-                      }
-                      for (size_t i = 0; tmp[i]; ++i) P1_PUT(tmp[i]);
-                  } else if (conv == \x27u\x27 || conv == \x27x\x27 || conv == \x27X\x27 || conv == \x27o\x27) {
-                      if (is_ll) {
-                          uint64_t v = ((uint64_t)R32(ap + 4) << 32) | R32(ap); ap += 8;
-                          spec[sp++] = \x27l\x27; spec[sp++] = \x27l\x27; spec[sp++] = conv; spec[sp] = 0;
-                          snprintf(tmp, sizeof(tmp), spec, (unsigned long long)v);
-                      } else {
-                          uint32_t v = R32(ap); ap += 4;
-                          if (is_hh) v = (uint8_t)v; else if (is_h) v = (uint16_t)v;
-                          spec[sp++] = conv; spec[sp] = 0;
-                          snprintf(tmp, sizeof(tmp), spec, (unsigned int)v);
-                      }
-                      for (size_t i = 0; tmp[i]; ++i) P1_PUT(tmp[i]);
-                  } else if (conv == \x27p\x27) {
-                      uint32_t v = R32(ap); ap += 4;
-                      snprintf(tmp, sizeof(tmp), "0x%x", v);
-                      for (size_t i = 0; tmp[i]; ++i) P1_PUT(tmp[i]);
-                  } else if (conv == \x27c\x27) {
-                      int ch = (int)R32(ap); ap += 4;
-                      P1_PUT((char)ch);
-                  } else if (conv == \x27f\x27 || conv == \x27F\x27 || conv == \x27e\x27 || conv == \x27E\x27 || conv == \x27g\x27 || conv == \x27G\x27 || conv == \x27a\x27 || conv == \x27A\x27) {
-                      uint64_t bits = ((uint64_t)R32(ap + 4) << 32) | R32(ap); ap += 8;
-                      double dv; memcpy(&dv, &bits, sizeof(dv));
-                      spec[sp++] = conv; spec[sp] = 0;
-                      snprintf(tmp, sizeof(tmp), spec, dv);
-                      for (size_t i = 0; tmp[i]; ++i) P1_PUT(tmp[i]);
-                  } else if (conv == \x27n\x27) {
-                      uint32_t ptr = R32(ap); ap += 4;
-                      if (ptr) W32(ptr, (uint32_t)pos);
-                  } else {
-                      for (const char *q = start; q <= f; ++q) P1_PUT(*q);
-                  }
-              }
-              if (cap) out[pos < cap ? pos : cap - 1] = 0;
-              #undef P1_PUT
-              return (int)pos;
-          }
-          """
-          s = s.replace("#include <unistd.h>", log_ctor, 1)
           t1 = '    fprintf(stderr, "unimplemented imported object: %s\\n", name);\n    return -1;'
-          r1 = '    fprintf(stderr, "zero-stubbing: %s\\n", name);\n    memset(GPTR(address), 0, size);\n    return 0;'
+
+
+
+          r1 = '    fprintf(stderr, "zero-stubbing: %s\n", name);\n    memset(GPTR(address), 0, size);\n    return 0;'
           assert t1 in s
           s = s.replace(t1, r1, 1)
-stub1 = """    fprintf(stderr, "zero-stubbing imported object: %s (size=%u)\n", name, size);
-memset(GPTR(address), 0, size);
-return 0;"""
-assert target1 in s
-s = s.replace(target1, stub1, 1)
-target2 = """    if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);"""
-stub2 = """    if (!strcmp(name, "__printf_chk") || !strcmp(name, "__vprintf_chk")) {
-const char *fmt = string(c, argument(c, 1));
-uint32_t ap = !strcmp(name, "__vprintf_chk") ? argument(c, 2) : (c->esp + 12);
-char buf[4096]; int n_out = p1_guest_vsnprintf(c, buf, sizeof(buf), fmt, ap);
-fputs(buf, stdout); c->eax = (uint32_t)n_out;
-} else if (!strcmp(name, "__fprintf_chk") || !strcmp(name, "__vfprintf_chk")) {
-Stream *st = lookup(c, argument(c, 0), 0);
-const char *fmt = string(c, argument(c, 2));
-uint32_t ap = !strcmp(name, "__vfprintf_chk") ? argument(c, 3) : (c->esp + 16);
-char buf[4096]; int n_out = p1_guest_vsnprintf(c, buf, sizeof(buf), fmt, ap);
-fputs(buf, st->file); c->eax = (uint32_t)n_out;
-} else if (!strcmp(name, "__sprintf_chk") || !strcmp(name, "__vsprintf_chk")) {
-uint32_t dst = argument(c, 0);
-const char *fmt = string(c, argument(c, 3));
-uint32_t ap = !strcmp(name, "__vsprintf_chk") ? argument(c, 4) : (c->esp + 20);
-int n_out = p1_guest_vsnprintf(c, (char *)GPTR(dst), 65536, fmt, ap);
-c->eax = (uint32_t)n_out;
-} else if (!strcmp(name, "__snprintf_chk") || !strcmp(name, "__vsnprintf_chk")) {
-uint32_t dst = argument(c, 0), maxlen = argument(c, 1);
-const char *fmt = string(c, argument(c, 4));
-uint32_t ap = !strcmp(name, "__vsnprintf_chk") ? argument(c, 5) : (c->esp + 24);
-if (maxlen) rt_write_span(c, dst, maxlen);
-int n_out = p1_guest_vsnprintf(c, maxlen ? (char *)GPTR(dst) : NULL, maxlen, fmt, ap);
-c->eax = (uint32_t)n_out;
-} else if (!strcmp(name, "__memcpy_chk") || !strcmp(name, "__memmove_chk")) {
-uint32_t dst = argument(c, 0), src = argument(c, 1), len = argument(c, 2);
-if (len) { rt_write_span(c, dst, len); rt_span(c, src, len); memmove(GPTR(dst), GPTR(src), len); }
-c->eax = dst;
-} else if (!strcmp(name, "__memset_chk")) {
-uint32_t dst = argument(c, 0), len = argument(c, 2);
-if (len) { rt_write_span(c, dst, len); memset(GPTR(dst), (int)argument(c, 1), len); }
-c->eax = dst;
-} else if (!strcmp(name, "__strcpy_chk") || !strcmp(name, "__stpcpy_chk")) {
-uint32_t dst = argument(c, 0), src = argument(c, 1);
-uint32_t len = rt_string_length(c, src) + 1;
-rt_write_span(c, dst, len); memmove(GPTR(dst), GPTR(src), len);
-c->eax = !strcmp(name, "__stpcpy_chk") ? (dst + len - 1) : dst;
-} else if (!strcmp(name, "__strncpy_chk")) {
-uint32_t dst = argument(c, 0), src = argument(c, 1), len = argument(c, 2);
-if (len) {
-rt_write_span(c, dst, len);
-uint32_t sl = 0;
-while (sl < len) { rt_span(c, src, sl + 1); if (!R8(src + sl)) break; ++sl; }
-if (sl) memmove(GPTR(dst), GPTR(src), sl);
-if (sl < len) memset((char *)GPTR(dst) + sl, 0, len - sl);
-}
-c->eax = dst;
-} else if (!strcmp(name, "__strcat_chk") || !strcmp(name, "__strncat_chk")) {
-uint32_t dst = argument(c, 0), src = argument(c, 1);
-uint32_t dl = rt_string_length(c, dst), cnt = 0;
-uint32_t lim = !strcmp(name, "__strcat_chk") ? UINT32_MAX : argument(c, 2);
-while (cnt < lim) { rt_span(c, src, cnt + 1); if (!R8(src + cnt)) break; ++cnt; }
-rt_write_span(c, dst, (uint64_t)dl + cnt + 1);
-memmove(GPTR(dst + dl), GPTR(src), cnt); W8(dst + dl + cnt, 0); c->eax = dst;
-} else if (!strcmp(name, "__read_chk")) {
-int fd = (int32_t)argument(c, 0); uint32_t buf = argument(c, 1), nb = argument(c, 2);
-ssize_t r = read(fd, rt_write_span(c, buf, nb), nb);
-if (r < 0) save_errno(c);
-c->eax = (uint32_t)r;
-} else if (!strcmp(name, "__fread_chk")) {
-uint32_t buf = argument(c, 0), sz = argument(c, 2), cnt = argument(c, 3);
-Stream *st = lookup(c, argument(c, 4), 0);
-size_t r = fread(rt_write_span(c, buf, (uint64_t)sz * cnt), sz, cnt, st->file);
-if (r < cnt && ferror(st->file)) save_errno(c);
-c->eax = (uint32_t)r;
-} else if (!strcmp(name, "__fgets_chk")) {
-uint32_t buf = argument(c, 0), nb = argument(c, 2);
-Stream *st = lookup(c, argument(c, 3), 0);
-char *r = fgets(rt_write_span(c, buf, nb), (int)nb, st->file);
-if (!r && ferror(st->file)) save_errno(c);
-c->eax = r ? buf : 0;
-} else if (!strcmp(name, "__fdelt_chk") || !strcmp(name, "__fdelt_warn")) {
-c->eax = argument(c, 0) / 32u;
-} else if (!strcmp(name, "__stack_chk_fail") || !strcmp(name, "__stack_chk_fail_local")) {
-rt_trap(c, c->eip, "stack smashing detected");
-} else if (!strcmp(name, "memalign") || !strcmp(name, "aligned_alloc")) {
-uint32_t al = argument(c, 0), sz = argument(c, 1);
-if (al < 16u) al = 16u;
-uint32_t raw = rt_alloc((sz ? sz : 1u) + al);
-c->eax = raw ? ((raw + al - 1u) & ~(al - 1u)) : 0u;
-} else if (!strcmp(name, "valloc") || !strcmp(name, "pvalloc")) {
-uint32_t sz = argument(c, 0);
-uint32_t raw = rt_alloc((sz ? sz : 1u) + 4096u);
-c->eax = raw ? ((raw + 4095u) & ~4095u) : 0u;
-} else if (!strncmp(name, "_Zn", 3)) {
-a = argument(c, 0);
-c->eax = rt_alloc(a ? a : 1u);
-if (c->eax) memset(GPTR(c->eax), 0, a ? a : 1u);
-} else if (!strncmp(name, "_Zd", 3)) {
-} else if (!strcmp(name, "__cxa_guard_acquire")) {
-a = argument(c, 0);
-rt_span(c, a, 8);
-c->eax = R8(a) ? 0u : 1u;
-} else if (!strcmp(name, "__cxa_guard_release")) {
-a = argument(c, 0);
-rt_span(c, a, 8);
-W8(a, 1);
-c->eax = 0;
-} else if (!strcmp(name, "__cxa_guard_abort")) {
-a = argument(c, 0);
-rt_span(c, a, 8);
-W8(a, 0);
-c->eax = 0;
-} else if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);"""
-assert target2 in s
-s = s.replace(target2, stub2, 1)
-open(p, "w").write(s)
-# 4. Skip libsteam_api.so Linux Steam-client IPC constructors
-m = "runtime/modules.c"
-ms = open(m).read()
-mtarget = """    fprintf(stderr, "initializing %s (%zu constructors)\n", module->name, module->constructor_count);"""
-mstub = """    if (!strcmp(module->name, "libsteam_api.so")) { state[index] = READY; ready[ready_count++] = index; return 0; }
-""" + mtarget
-assert mtarget in ms
-open(m, "w").write(ms.replace(mtarget, mstub, 1))
-print("All Portal 1 build 19017868 patches + full _chk fortify suite applied successfully!")
-'
-python3 -u tools/gameprep.py
-- name: Build iOS dependencies (FreeType, SDL2, gl4es)
-run: |
-chmod +x ios/deps/build.sh
-./ios/deps/build.sh device
-- name: Recompile and build optimized release Portal 1 IPA
-env:
-PYTHONUNBUFFERED: "1"
-run: |
-python3 -u tools/build_ios.py --target device --release --jobs 4 || true
-test -d build/ios/device/Portal2.app
-- name: Package Portal1.app and prep.zip into artifacts
-run: |
-mkdir -p /tmp/ipa_build/Payload
-cp -R build/ios/device/Portal2.app /tmp/ipa_build/Payload/Portal1.app
-cd /tmp/ipa_build && zip -qr "$GITHUB_WORKSPACE/Portal1-unsigned.ipa" Payload
-cd "$GITHUB_WORKSPACE/build/game" && zip -qr "$GITHUB_WORKSPACE/prep.zip" prep
-ls -lh "$GITHUB_WORKSPACE/Portal1-unsigned.ipa" "$GITHUB_WORKSPACE/prep.zip"
-- name: Upload Portal 1 IPA and prep artifacts
-uses: actions/upload-artifact@v4
-with:
-name: portal1-ios-release
-path: |
-Portal1-unsigned.ipa
-prep.zip
+
+          t2 = '    if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);'
+          r2 = (
+          '    if (!strcmp(name, "__printf_chk") || !strcmp(name, "__vprintf_chk")) {\n'
+          '        const char *fmt = string(c, argument(c, 1));\n'
+          '        uint32_t ap = name[2] == \'v\' ? argument(c, 2) : (c->esp + 12);\n'
+          '        char buf[4096]; int r = p1_vsnprintf(c, buf, sizeof(buf), fmt, ap);\n'
+          '        fputs(buf, stdout); c->eax = (uint32_t)r;\n'
+          '    } else if (!strcmp(name, "__fprintf_chk") || !strcmp(name, "__vfprintf_chk")) {\n'
+          '        Stream *st = lookup(c, argument(c, 0), 0);\n'
+          '        const char *fmt = string(c, argument(c, 2));\n'
+          '        uint32_t ap = name[2] == \'v\' ? argument(c, 3) : (c->esp + 16);\n'
+          '        char buf[4096]; int r = p1_vsnprintf(c, buf, sizeof(buf), fmt, ap);\n'
+          '        fputs(buf, st->file); c->eax = (uint32_t)r;\n'
+          '    } else if (!strcmp(name, "__sprintf_chk") || !strcmp(name, "__vsprintf_chk")) {\n'
+          '        uint32_t dst = argument(c, 0);\n'
+          '        const char *fmt = string(c, argument(c, 3));\n'
+          '        uint32_t ap = name[2] == \'v\' ? argument(c, 4) : (c->esp + 20);\n'
+          '        c->eax = (uint32_t)p1_vsnprintf(c, GPTR(dst), 65536, fmt, ap);\n'
+          '    } else if (!strcmp(name, "__snprintf_chk") || !strcmp(name, "__vsnprintf_chk")) {\n'
+          '        uint32_t dst = argument(c, 0), mx = argument(c, 1);\n'
+          '        const char *fmt = string(c, argument(c, 4));\n'
+          '        uint32_t ap = name[2] == \'v\' ? argument(c, 5) : (c->esp + 24);\n'
+          '        if (mx) rt_write_span(c, dst, mx);\n'
+          '        c->eax = (uint32_t)p1_vsnprintf(c, mx ? GPTR(dst) : NULL, mx, fmt, ap);\n'
+          '    } else if (!strcmp(name, "__memcpy_chk") || !strcmp(name, "__memmove_chk")) {\n'
+          '        uint32_t d = argument(c, 0), sr = argument(c, 1), ln = argument(c, 2);\n'
+          '        if (ln) { rt_write_span(c, d, ln); rt_span(c, sr, ln); memmove(GPTR(d), GPTR(sr), ln); }\n'
+          '        c->eax = d;\n'
+          '    } else if (!strcmp(name, "__memset_chk")) {\n'
+          '        uint32_t d = argument(c, 0), ln = argument(c, 2);\n'
+          '        if (ln) { rt_write_span(c, d, ln); memset(GPTR(d), (int)argument(c, 1), ln); }\n'
+          '        c->eax = d;\n'
+          '    } else if (!strcmp(name, "__strcpy_chk") || !strcmp(name, "__stpcpy_chk")) {\n'
+          '        uint32_t d = argument(c, 0), sr = argument(c, 1);\n'
+          '        uint32_t ln = rt_string_length(c, sr) + 1;\n'
+          '        rt_write_span(c, d, ln); memmove(GPTR(d), GPTR(sr), ln);\n'
+          '        c->eax = name[4] == \'p\' ? (d + ln - 1) : d;\n'
+          '    } else if (!strcmp(name, "__strncpy_chk")) {\n'
+          '        uint32_t d = argument(c, 0), sr = argument(c, 1), ln = argument(c, 2);\n'
+          '        if (ln) {\n'
+          '            rt_write_span(c, d, ln); uint32_t sl = 0;\n'
+          '            while (sl < ln) { rt_span(c, sr, sl + 1); if (!R8(sr + sl)) break; ++sl; }\n'
+          '            if (sl) memmove(GPTR(d), GPTR(sr), sl);\n'
+          '            if (sl < ln) memset((char *)GPTR(d) + sl, 0, ln - sl);\n'
+          '        }\n'
+          '        c->eax = d;\n'
+          '    } else if (!strcmp(name, "__strcat_chk") || !strcmp(name, "__strncat_chk")) {\n'
+          '        uint32_t d = argument(c, 0), sr = argument(c, 1);\n'
+          '        uint32_t dl = rt_string_length(c, d), cnt = 0;\n'
+          '        uint32_t lim = name[5] == \'n\' ? argument(c, 2) : UINT32_MAX;\n'
+          '        while (cnt < lim) { rt_span(c, sr, cnt + 1); if (!R8(sr + cnt)) break; ++cnt; }\n'
+          '        rt_write_span(c, d, (uint64_t)dl + cnt + 1);\n'
+          '        memmove(GPTR(d + dl), GPTR(sr), cnt); W8(d + dl + cnt, 0); c->eax = d;\n'
+          '    } else if (!strcmp(name, "__read_chk")) {\n'
+          '        int fd = (int32_t)argument(c, 0); uint32_t buf = argument(c, 1), nb = argument(c, 2);\n'
+          '        ssize_t r = read(fd, rt_write_span(c, buf, nb), nb);\n'
+          '        if (r < 0) save_errno(c); c->eax = (uint32_t)r;\n'
+          '    } else if (!strcmp(name, "__fread_chk")) {\n'
+          '        uint32_t buf = argument(c, 0), sz = argument(c, 2), cnt = argument(c, 3);\n'
+          '        Stream *st = lookup(c, argument(c, 4), 0);\n'
+          '        size_t r = fread(rt_write_span(c, buf, (uint64_t)sz * cnt), sz, cnt, st->file);\n'
+          '        if (r < cnt && ferror(st->file)) save_errno(c); c->eax = (uint32_t)r;\n'
+          '    } else if (!strcmp(name, "__fgets_chk")) {\n'
+          '        uint32_t buf = argument(c, 0), nb = argument(c, 2);\n'
+          '        Stream *st = lookup(c, argument(c, 3), 0);\n'
+          '        char *r = fgets(rt_write_span(c, buf, nb), (int)nb, st->file);\n'
+          '        if (!r && ferror(st->file)) save_errno(c); c->eax = r ? buf : 0;\n'
+          '    } else if (!strcmp(name, "__fdelt_chk") || !strcmp(name, "__fdelt_warn")) {\n'
+          '        c->eax = argument(c, 0) / 32u;\n'
+          '    } else if (!strcmp(name, "__stack_chk_fail") || !strcmp(name, "__stack_chk_fail_local")) {\n'
+          '        rt_trap(c, c->eip, "stack smashing detected");\n'
+          '    } else if (!strcmp(name, "memalign") || !strcmp(name, "aligned_alloc")) {\n'
+          '        uint32_t al = argument(c, 0), sz = argument(c, 1);\n'
+          '        if (al < 16u) al = 16u;\n'
+          '        uint32_t raw = rt_alloc((sz ? sz : 1u) + al);\n'
+          '        c->eax = raw ? ((raw + al - 1u) & ~(al - 1u)) : 0u;\n'
+          '    } else if (!strcmp(name, "valloc") || !strcmp(name, "pvalloc")) {\n'
+          '        uint32_t sz = argument(c, 0);\n'
+          '        uint32_t raw = rt_alloc((sz ? sz : 1u) + 4096u);\n'
+          '        c->eax = raw ? ((raw + 4095u) & ~4095u) : 0u;\n'
+          '    } else if (!strncmp(name, "_Zn", 3)) {\n'
+          '        a = argument(c, 0); c->eax = rt_alloc(a ? a : 1u);\n'
+          '        if (c->eax) memset(GPTR(c->eax), 0, a ? a : 1u);\n'
+          '    } else if (!strncmp(name, "_Zd", 3)) {\n'
+          '    } else if (!strcmp(name, "__cxa_guard_acquire")) {\n'
+          '        a = argument(c, 0); rt_span(c, a, 8); c->eax = R8(a) ? 0u : 1u;\n'
+          '    } else if (!strcmp(name, "__cxa_guard_release")) {\n'
+          '        a = argument(c, 0); rt_span(c, a, 8); W8(a, 1); c->eax = 0;\n'
+          '    } else if (!strcmp(name, "__cxa_guard_abort")) {\n'
+          '        a = argument(c, 0); rt_span(c, a, 8); W8(a, 0); c->eax = 0;\n'
+          '    } else if (!strcmp(name, "__errno_location")) c->eax = errno_slot(c);'
+          )
+          assert t2 in s
+          s = s.replace(t2, r2, 1)
+          open(p, "w").write(s)
+
+          m = "runtime/modules.c"
+          ms = open(m).read()
+          mt = '    fprintf(stderr, "initializing %s (%zu constructors)\n", module->name, module->constructor_count);'
+          mr = '    if (!strcmp(module->name, "libsteam_api.so")) { state[index] = READY; ready[ready_count++] = index; return 0; }\n' + mt
+          assert mt in ms
+          open(m, "w").write(ms.replace(mt, mr, 1))
+          print("All Portal 1 patches applied cleanly!")
+          EOF
+          python3 -u /tmp/patch_p1.py
+          python3 -u tools/gameprep.py
+
+      - name: Build iOS dependencies
+        run: |
+          chmod +x ios/deps/build.sh
+          ./ios/deps/build.sh device
+
+      - name: Build release Portal 1 IPA
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python3 -u tools/build_ios.py --target device --release --jobs 4
+          test -d build/ios/device/Portal2.app
+
+      - name: Package Portal1.app and prep.zip
+        run: |
+          mkdir -p /tmp/ipa_build/Payload
+          cp -R build/ios/device/Portal2.app /tmp/ipa_build/Payload/Portal1.app
+          cd /tmp/ipa_build && zip -qr "$GITHUB_WORKSPACE/Portal1-unsigned.ipa" Payload
+          cd "$GITHUB_WORKSPACE/build/game" && zip -qr "$GITHUB_WORKSPACE/prep.zip" prep
+          ls -lh "$GITHUB_WORKSPACE/Portal1-unsigned.ipa" "$GITHUB_WORKSPACE/prep.zip"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: portal1-ios-release
+          path: |
+            Portal1-unsigned.ipa
+            prep.zip
