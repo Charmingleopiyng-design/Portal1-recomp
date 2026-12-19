@@ -1,4 +1,4 @@
-name: Build Portal 2 iOS IPA
+name: Build Portal 1 iOS IPA
 
 on:
   workflow_dispatch:
@@ -26,19 +26,19 @@ jobs:
           chmod +x /tmp/tools/bin/xcodegen
           echo "/tmp/tools/bin" >> $GITHUB_PATH
 
-      - name: Download and extract portal2-bins.zip from Release
+      - name: Download and extract portal1-bins.zip from Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p /tmp/portal2-bins
-          gh release download --pattern "portal2-bins.zip" --dir /tmp/portal2-bins
-          unzip -q /tmp/portal2-bins/portal2-bins.zip -d /tmp/portal2-bins/extracted
+          mkdir -p /tmp/portal1-bins
+          gh release download --pattern "portal1-bins.zip" --dir /tmp/portal1-bins
+          unzip -q /tmp/portal1-bins/portal1-bins.zip -d /tmp/portal1-bins/extracted
 
-          GAME_DIR=$(dirname "$(find /tmp/portal2-bins/extracted -name "portal2_linux" | head -n 1)")
-          echo "Found game files at: $GAME_DIR"
+          GAME_DIR=$(dirname "$(find /tmp/portal1-bins/extracted -name "hl2_linux" | head -n 1)")
+          echo "Found Portal 1 files at: $GAME_DIR"
 
-          mkdir -p "$GAME_DIR/platform" "$GAME_DIR/portal2"
-          touch "$GAME_DIR/portal2/pak01_dir.vpk"
+          mkdir -p "$GAME_DIR/platform" "$GAME_DIR/portal" "$GAME_DIR/hl2"
+          touch "$GAME_DIR/portal/portal_pak_dir.vpk"
 
           gh release download --repo rlabrecque/Steamworks.NET --pattern "*.zip" --dir /tmp/steamworks
           unzip -q /tmp/steamworks/*.zip -d /tmp/steamworks/unpacked
@@ -49,31 +49,44 @@ jobs:
           {
             "game_root": "$GAME_DIR",
             "linux_root": "$GAME_DIR",
-            "steam_appid": 620,
+            "steam_appid": 400,
             "steam_api_dylib": "$STEAM_DYLIB",
-            "ios_bundle_id": "com.local.portal2recomp"
+            "ios_bundle_id": "com.local.portal1recomp"
           }
           EOF
 
-      - name: Apply full runtime patches + iOS logger & prepare modules
+      - name: Patch runtime & game targets for Portal 1 (build 19017868)
         env:
           PYTHONUNBUFFERED: "1"
         run: |
           python3 -u -c '
+          # 1. Switch src/main.c, ios/main_ios.c, tools/build_ios.py, and Info.plist.in from Portal 2 -> Portal 1
+          main_c = open("src/main.c").read().replace("portal2_linux", "hl2_linux")
+          open("src/main.c", "w").write(main_c)
+
+          ios_c = open("ios/main_ios.c").read().replace("\"620\"", "\"400\"").replace("portal2-userdata", "portal1-userdata")
+          open("ios/main_ios.c", "w").write(ios_c)
+
+          build_py = open("tools/build_ios.py").read()
+          build_py = build_py.replace("NAME=\x27Portal 2\x27", "NAME=\x27Portal 1\x27")
+          build_py = build_py.replace("-game\\nportal2\\n", "-game\\nportal\\n")
+          open("tools/build_ios.py", "w").write(build_py)
+
+          # 2. Patch runtime/libc.c for C++ ABI objects, __cxa_guard_*, C++ new/delete, and portal1-log.txt
           p = "runtime/libc.c"
           s = open(p).read()
 
           log_ctor = """#include <unistd.h>
-          __attribute__((constructor)) static void p2_init_file_logger(void) {
+          __attribute__((constructor)) static void p1_init_file_logger(void) {
               const char *home = getenv("HOME");
               if (home) {
                   char lp[1024];
-                  snprintf(lp, sizeof(lp), "%s/Documents/portal2-log.txt", home);
+                  snprintf(lp, sizeof(lp), "%s/Documents/portal1-log.txt", home);
                   freopen(lp, "w", stderr);
                   freopen(lp, "a", stdout);
                   setvbuf(stderr, NULL, _IONBF, 0);
                   setvbuf(stdout, NULL, _IONBF, 0);
-                  fprintf(stderr, "=== Portal 2 iOS Log Started ===\\n");
+                  fprintf(stderr, "=== Portal 1 iOS Log Started ===\\n");
               }
           }
           """
@@ -112,6 +125,7 @@ jobs:
           s = s.replace(target2, stub2, 1)
           open(p, "w").write(s)
 
+          # 3. Skip libsteam_api.so Linux Steam-client IPC constructors
           m = "runtime/modules.c"
           ms = open(m).read()
           mtarget = """    fprintf(stderr, "initializing %s (%zu constructors)\\n", module->name, module->constructor_count);"""
@@ -119,7 +133,7 @@ jobs:
           """ + mtarget
           assert mtarget in ms
           open(m, "w").write(ms.replace(mtarget, mstub, 1))
-          print("All build 25240193 patches + logger applied!")
+          print("All Portal 1 build 19017868 patches applied successfully!")
           '
           python3 -u tools/gameprep.py
 
@@ -128,22 +142,25 @@ jobs:
           chmod +x ios/deps/build.sh
           ./ios/deps/build.sh device
 
-      - name: Recompile and build optimized release iOS IPA (fits 4 GB RAM)
+      - name: Recompile and build optimized release Portal 1 IPA
         env:
           PYTHONUNBUFFERED: "1"
         run: |
           python3 -u tools/build_ios.py --target device --release --jobs 2 || true
           test -d build/ios/device/Portal2.app
 
-      - name: Package Portal2.app into unsigned .ipa
+      - name: Package Portal1.app and prep.zip into artifacts
         run: |
           mkdir -p /tmp/ipa_build/Payload
-          cp -R build/ios/device/Portal2.app /tmp/ipa_build/Payload/
-          cd /tmp/ipa_build && zip -qr "$GITHUB_WORKSPACE/Portal2-unsigned.ipa" Payload
-          ls -lh "$GITHUB_WORKSPACE/Portal2-unsigned.ipa"
+          cp -R build/ios/device/Portal2.app /tmp/ipa_build/Payload/Portal1.app
+          cd /tmp/ipa_build && zip -qr "$GITHUB_WORKSPACE/Portal1-unsigned.ipa" Payload
+          cd "$GITHUB_WORKSPACE/build/game" && zip -qr "$GITHUB_WORKSPACE/prep.zip" prep
+          ls -lh "$GITHUB_WORKSPACE/Portal1-unsigned.ipa" "$GITHUB_WORKSPACE/prep.zip"
 
-      - name: Upload unsigned IPA artifact
+      - name: Upload Portal 1 IPA and prep artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: portal2-ios-ipa
-          path: Portal2-unsigned.ipa
+          name: portal1-ios-release
+          path: |
+            Portal1-unsigned.ipa
+            prep.zip
