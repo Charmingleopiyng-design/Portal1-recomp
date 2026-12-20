@@ -19,9 +19,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p /tmp/tools/bin
-          gh release download 2.42.0 --repo yonaskolb/XcodeGen --pattern "xcodegen.zip" --dir /tmp
-          unzip -q /tmp/xcodegen.zip -d /tmp/xg && cp /tmp/xg/xcodegen/bin/xcodegen /tmp/tools/bin/
-          chmod +x /tmp/tools/bin/xcodegen && echo "/tmp/tools/bin" >> $GITHUB_PATH
+          gh release download 2.42.0 --repo yonaskolb/XcodeGen \
+            --pattern "xcodegen.zip" --dir /tmp
+          unzip -q /tmp/xcodegen.zip -d /tmp/xg
+          cp /tmp/xg/xcodegen/bin/xcodegen /tmp/tools/bin/
+          chmod +x /tmp/tools/bin/xcodegen
+          echo "/tmp/tools/bin" >> $GITHUB_PATH
 
       - name: Download portal1-bins.zip
         env:
@@ -30,15 +33,18 @@ jobs:
           mkdir -p /tmp/p1 /tmp/sw
           gh release download --pattern "portal1-bins.zip" --dir /tmp/p1
           unzip -q /tmp/p1/portal1-bins.zip -d /tmp/p1/ext
-          GAME_DIR=$(dirname "$(find /tmp/p1/ext -name "hl2_linux" | head -n 1)")
-          mkdir -p "$GAME_DIR/platform" "$GAME_DIR/portal" "$GAME_DIR/hl2"
-          touch "$GAME_DIR/portal/portal_pak_dir.vpk"
-          gh release download --repo rlabrecque/Steamworks.NET --pattern "*.zip" --dir /tmp/sw
+          GD=$(dirname "$(find /tmp/p1/ext -name "hl2_linux" | head -n 1)")
+          mkdir -p "$GD/platform" "$GD/portal" "$GD/hl2"
+          touch "$GD/portal/portal_pak_dir.vpk"
+          gh release download --repo rlabrecque/Steamworks.NET \
+            --pattern "*.zip" --dir /tmp/sw
           unzip -q /tmp/sw/*.zip -d /tmp/sw/ext
-          DYLIB=$(find /tmp/sw/ext -name "libsteam_api.dylib" | head -n 1)
+          DY=$(find /tmp/sw/ext -name "libsteam_api.dylib" | head -n 1)
           mkdir -p config
-          printf '{"game_root":"%s","linux_root":"%s","steam_appid":400,"steam_api_dylib":"%s","ios_bundle_id":"com.local.portal1recomp"}\n' \
-            "$GAME_DIR" "$GAME_DIR" "$DYLIB" > config/local.json
+          printf '{"game_root":"%s","linux_root":"%s","steam_appid":400,' \
+            "$GD" "$GD" > config/local.json
+          printf '"steam_api_dylib":"%s","ios_bundle_id":' "$DY" >> config/local.json
+          printf '"com.local.portal1recomp"}\n' >> config/local.json
 
       - name: Patch runtime and prepare modules
         env:
@@ -46,61 +52,117 @@ jobs:
         run: |
           python3 -u -c '
           ep = "tools/elfprep.py"
-          new_el = []
-          for line in open(ep):
-              if "local = sym[\x27bind\x27] == 0" in line:
-                  ind = line[:len(line) - len(line.lstrip())]
-                  new_el.append(ind + "if sym is None: sym = {\x27bind\x27: 0, \x27shndx\x27: 0, \x27visibility\x27: 0, \x27name\x27: \x27\x27, \x27value\x27: 0}\n")
-              if "non gérée" in line:
-                  ind = line[:len(line) - len(line.lstrip())]
-                  new_el.append(ind + "continue\n")
+          el = []
+          for l in open(ep):
+              if "local = sym[\x27bind\x27] == 0" in l:
+                  ind = l[:len(l) - len(l.lstrip())]
+                  el.append(ind + "if sym is None: sym = {\x27bind\x27:0,"
+                            "\x27shndx\x27:0,\x27visibility\x27:0,"
+                            "\x27name\x27:\x27\x27,\x27value\x27:0}\n")
+              if "non gérée" in l:
+                  ind = l[:len(l) - len(l.lstrip())]
+                  el.append(ind + "continue\n")
                   continue
-              new_el.append(line)
-          open(ep, "w").writelines(new_el)
+              el.append(l)
+          open(ep, "w").writelines(el)
 
           for f in ("src/main.c", "tools/build_game.py"):
-              txt = open(f).read().replace("portal2_linux", "hl2_linux")
-              open(f, "w").write(txt)
-          ic = open("ios/main_ios.c").read().replace("\"620\"", "\"400\"").replace("portal2-userdata", "portal1-userdata")
+              t = open(f).read().replace("portal2_linux", "hl2_linux")
+              open(f, "w").write(t)
+          ic = open("ios/main_ios.c").read().replace("\"620\"", "\"400\"")
+          ic = ic.replace("portal2-userdata", "portal1-userdata")
           open("ios/main_ios.c", "w").write(ic)
-          bp = open("tools/build_ios.py").read().replace("NAME=\x27Portal 2\x27", "NAME=\x27Portal 1\x27").replace("-game\\nportal2\\n", "-game\\nportal\\n")
+          bp = open("tools/build_ios.py").read()
+          bp = bp.replace("NAME=\x27Portal 2\x27", "NAME=\x27Portal 1\x27")
+          bp = bp.replace("-game\\nportal2\\n", "-game\\nportal\\n")
           open("tools/build_ios.py", "w").write(bp)
 
           p = "runtime/libc.c"; s = open(p).read()
-          hdr = "#include <unistd.h>\n__attribute__((constructor)) static void p1_log(void){const char*h=getenv(\"HOME\");if(!h)return;char b[1024];snprintf(b,1024,\"%s/Documents/portal1-log.txt\",h);freopen(b,\"w\",stderr);freopen(b,\"a\",stdout);setvbuf(stderr,0,_IONBF,0);setvbuf(stdout,0,_IONBF,0);fprintf(stderr,\"=== Portal 1 Log ===\\n\");}\n"
+          hdr = (
+              "#include <unistd.h>\n"
+              "int rt_format_shim(CPU*,const char*);\n"
+              "int rt_memory_shim(CPU*,const char*);\n"
+              "__attribute__((constructor)) static void p1_log(void){\n"
+              " const char*h=getenv(\"HOME\");if(!h)return;char b[1024];\n"
+              " snprintf(b,1024,\"%s/Documents/portal1-log.txt\",h);\n"
+              " freopen(b,\"w\",stderr);freopen(b,\"a\",stdout);\n"
+              " setvbuf(stderr,0,_IONBF,0);setvbuf(stdout,0,_IONBF,0);\n"
+              " fprintf(stderr,\"=== Portal 1 Log ===\\n\");}\n"
+          )
           s = s.replace("#include <unistd.h>", hdr, 1)
-          t1 = "    fprintf(stderr, \"unimplemented imported object: %s\\n\", name);\n    return -1;"
+          t1 = ("    fprintf(stderr, \"unimplemented imported object: %s\\n\""
+                ", name);\n    return -1;")
           r1 = "    memset(GPTR(address), 0, size); return 0;"
           assert t1 in s; s = s.replace(t1, r1, 1)
+
           t2 = "    if (!strcmp(name, \"__errno_location\")) c->eax = errno_slot(c);"
           r2 = (
-              "    if (!strcmp(name,\"__printf_chk\")||!strcmp(name,\"__vprintf_chk\")){c->esp+=4;int r=rt_libc_shim(c,name[2]==\x27v\x27?\"vprintf\":\"printf\");c->esp-=4;return r;}"
-              "else if(!strcmp(name,\"__fprintf_chk\")||!strcmp(name,\"__vfprintf_chk\")){uint32_t f=argument(c,0);W32(c->esp+8,f);c->esp+=4;int r=rt_libc_shim(c,name[2]==\x27v\x27?\"vfprintf\":\"fprintf\");c->esp-=4;W32(c->esp+4,f);return r;}"
-              "else if(!strcmp(name,\"__sprintf_chk\")||!strcmp(name,\"__vsprintf_chk\")){uint32_t d=argument(c,0);W32(c->esp+12,d);c->esp+=8;int r=rt_libc_shim(c,name[2]==\x27v\x27?\"vsprintf\":\"sprintf\");c->esp-=8;W32(c->esp+4,d);return r;}"
-              "else if(!strcmp(name,\"__snprintf_chk\")||!strcmp(name,\"__vsnprintf_chk\")){uint32_t d=argument(c,0),m=argument(c,1);W32(c->esp+12,d);W32(c->esp+16,m);c->esp+=8;int r=rt_libc_shim(c,name[2]==\x27v\x27?\"vsnprintf\":\"snprintf\");c->esp-=8;W32(c->esp+4,d);W32(c->esp+8,m);return r;}"
-              "else if(!strcmp(name,\"__memcpy_chk\")||!strcmp(name,\"__memmove_chk\")){return rt_libc_shim(c,name[5]==\x27p\x27?\"memcpy\":\"memmove\");}"
-              "else if(!strcmp(name,\"__memset_chk\")){return rt_libc_shim(c,\"memset\");}"
-              "else if(!strcmp(name,\"__strcpy_chk\")||!strcmp(name,\"__strncpy_chk\")||!strcmp(name,\"__strcat_chk\")||!strcmp(name,\"__strncat_chk\")||!strcmp(name,\"__stpcpy_chk\")){char b[32];size_t n=strlen(name)-6;memcpy(b,name+2,n);b[n]=0;return rt_libc_shim(c,b);}"
-              "else if(!strcmp(name,\"__read_chk\")){return rt_libc_shim(c,\"read\");}"
-              "else if(!strcmp(name,\"__fread_chk\")){uint32_t p0=argument(c,0);W32(c->esp+8,p0);c->esp+=4;int r=rt_libc_shim(c,\"fread\");c->esp-=4;W32(c->esp+4,p0);return r;}"
-              "else if(!strcmp(name,\"__fgets_chk\")){uint32_t p0=argument(c,0);W32(c->esp+8,p0);c->esp+=4;int r=rt_libc_shim(c,\"fgets\");c->esp-=4;W32(c->esp+4,p0);return r;}"
-              "else if(!strcmp(name,\"__fdelt_chk\")||!strcmp(name,\"__fdelt_warn\")){c->eax=argument(c,0)/32u;}"
-              "else if(!strcmp(name,\"__stack_chk_fail\")||!strcmp(name,\"__stack_chk_fail_local\")){rt_trap(c,c->eip,\"stack_chk\");}"
-              "else if(!strcmp(name,\"memalign\")||!strcmp(name,\"aligned_alloc\")){uint32_t al=argument(c,0),sz=argument(c,1);if(al<16u)al=16u;uint32_t r=rt_alloc((sz?sz:1u)+al);c->eax=r?((r+al-1u)&~(al-1u)):0u;}"
-              "else if(!strcmp(name,\"valloc\")||!strcmp(name,\"pvalloc\")){uint32_t sz=argument(c,0);uint32_t r=rt_alloc((sz?sz:1u)+4096u);c->eax=r?((r+4095u)&~4095u):0u;}"
-              "else if(!strncmp(name,\"_Zn\",3)){a=argument(c,0);c->eax=rt_alloc(a?a:1u);if(c->eax)memset(GPTR(c->eax),0,a?a:1u);}"
-              "else if(!strncmp(name,\"_Zd\",3)){}"
-              "else if(!strcmp(name,\"__cxa_guard_acquire\")){a=argument(c,0);rt_span(c,a,8);c->eax=R8(a)?0u:1u;}"
-              "else if(!strcmp(name,\"__cxa_guard_release\")){a=argument(c,0);rt_span(c,a,8);W8(a,1);c->eax=0;}"
-              "else if(!strcmp(name,\"__cxa_guard_abort\")){a=argument(c,0);rt_span(c,a,8);W8(a,0);c->eax=0;}"
-              "else if(!strcmp(name,\"__errno_location\"))c->eax=errno_slot(c);"
+              "    if (!strcmp(name,\"__printf_chk\")||"
+              "!strcmp(name,\"__vprintf_chk\")){\n"
+              "     c->esp+=4;int r=rt_format_shim(c,name+2);c->esp-=4;return r;}\n"
+              "    else if(!strcmp(name,\"__fprintf_chk\")||"
+              "!strcmp(name,\"__vfprintf_chk\")){\n"
+              "     uint32_t f=argument(c,0);W32(c->esp+8,f);c->esp+=4;\n"
+              "     int r=rt_format_shim(c,name+2);c->esp-=4;W32(c->esp+4,f);return r;}\n"
+              "    else if(!strcmp(name,\"__sprintf_chk\")||"
+              "!strcmp(name,\"__vsprintf_chk\")){\n"
+              "     uint32_t d=argument(c,0);W32(c->esp+12,d);c->esp+=8;\n"
+              "     int r=rt_format_shim(c,name+2);c->esp-=8;W32(c->esp+4,d);return r;}\n"
+              "    else if(!strcmp(name,\"__snprintf_chk\")||"
+              "!strcmp(name,\"__vsnprintf_chk\")){\n"
+              "     uint32_t d=argument(c,0),m=argument(c,1);\n"
+              "     W32(c->esp+12,d);W32(c->esp+16,m);c->esp+=8;\n"
+              "     int r=rt_format_shim(c,name+2);\n"
+              "     c->esp-=8;W32(c->esp+4,d);W32(c->esp+8,m);return r;}\n"
+              "    else if(!strcmp(name,\"__memcpy_chk\")||"
+              "!strcmp(name,\"__memmove_chk\")||!strcmp(name,\"__memset_chk\")||"
+              "!strcmp(name,\"__strcpy_chk\")||!strcmp(name,\"__strncpy_chk\")||"
+              "!strcmp(name,\"__stpcpy_chk\")){\n"
+              "     char b[32];size_t n=strlen(name)-6;memcpy(b,name+2,n);b[n]=0;\n"
+              "     return rt_memory_shim(c,b);}\n"
+              "    else if(!strcmp(name,\"__strcat_chk\")||"
+              "!strcmp(name,\"__strncat_chk\")||!strcmp(name,\"__read_chk\")){\n"
+              "     char b[32];size_t n=strlen(name)-6;memcpy(b,name+2,n);b[n]=0;\n"
+              "     return rt_libc_shim(c,b);}\n"
+              "    else if(!strcmp(name,\"__fread_chk\")||"
+              "!strcmp(name,\"__fgets_chk\")){\n"
+              "     char b[32];size_t n=strlen(name)-6;memcpy(b,name+2,n);b[n]=0;\n"
+              "     uint32_t p0=argument(c,0);W32(c->esp+8,p0);c->esp+=4;\n"
+              "     int r=rt_libc_shim(c,b);c->esp-=4;W32(c->esp+4,p0);return r;}\n"
+              "    else if(!strcmp(name,\"__fdelt_chk\")||"
+              "!strcmp(name,\"__fdelt_warn\")){c->eax=argument(c,0)/32u;}\n"
+              "    else if(!strcmp(name,\"__stack_chk_fail\")||"
+              "!strcmp(name,\"__stack_chk_fail_local\")){\n"
+              "     rt_trap(c,c->eip,\"stack_chk\");}\n"
+              "    else if(!strcmp(name,\"memalign\")||"
+              "!strcmp(name,\"aligned_alloc\")){\n"
+              "     uint32_t al=argument(c,0),sz=argument(c,1);if(al<16u)al=16u;\n"
+              "     uint32_t r=rt_alloc((sz?sz:1u)+al);\n"
+              "     c->eax=r?((r+al-1u)&~(al-1u)):0u;}\n"
+              "    else if(!strcmp(name,\"valloc\")||!strcmp(name,\"pvalloc\")){\n"
+              "     uint32_t sz=argument(c,0);uint32_t r=rt_alloc((sz?sz:1u)+4096u);\n"
+              "     c->eax=r?((r+4095u)&~4095u):0u;}\n"
+              "    else if(!strncmp(name,\"_Zn\",3)){\n"
+              "     a=argument(c,0);c->eax=rt_alloc(a?a:1u);\n"
+              "     if(c->eax)memset(GPTR(c->eax),0,a?a:1u);}\n"
+              "    else if(!strncmp(name,\"_Zd\",3)){}\n"
+              "    else if(!strcmp(name,\"__cxa_guard_acquire\")){\n"
+              "     a=argument(c,0);rt_span(c,a,8);c->eax=R8(a)?0u:1u;}\n"
+              "    else if(!strcmp(name,\"__cxa_guard_release\")){\n"
+              "     a=argument(c,0);rt_span(c,a,8);W8(a,1);c->eax=0;}\n"
+              "    else if(!strcmp(name,\"__cxa_guard_abort\")){\n"
+              "     a=argument(c,0);rt_span(c,a,8);W8(a,0);c->eax=0;}\n"
+              "    else if(!strcmp(name,\"__errno_location\"))c->eax=errno_slot(c);"
           )
           assert t2 in s; s = s.replace(t2, r2, 1)
           open(p, "w").write(s)
 
           m = "runtime/modules.c"; ms = open(m).read()
-          mt = "    fprintf(stderr, \"initializing %s (%zu constructors)\\n\", module->name, module->constructor_count);"
-          mr = "    if (!strcmp(module->name, \"libsteam_api.so\")) { state[index] = READY; ready[ready_count++] = index; return 0; }\n" + mt
+          mt = ("    fprintf(stderr, \"initializing %s (%zu constructors)\\n\","
+                " module->name, module->constructor_count);")
+          mr = ("    if (!strcmp(module->name, \"libsteam_api.so\")) {"
+                " state[index] = READY; ready[ready_count++] = index; return 0; }\n"
+                + mt)
           assert mt in ms; open(m, "w").write(ms.replace(mt, mr, 1))
           print("All Portal 1 patches applied cleanly!")
           '
@@ -113,7 +175,8 @@ jobs:
           chmod +x ios/deps/build.sh && ./ios/deps/build.sh device
           python3 -u tools/build_ios.py --target device --release --jobs 4 || true
           test -d build/ios/device/Portal2.app
-          mkdir -p /tmp/ipa/Payload && cp -R build/ios/device/Portal2.app /tmp/ipa/Payload/Portal1.app
+          mkdir -p /tmp/ipa/Payload
+          cp -R build/ios/device/Portal2.app /tmp/ipa/Payload/Portal1.app
           cd /tmp/ipa && zip -qr "$GITHUB_WORKSPACE/Portal1-unsigned.ipa" Payload
           cd "$GITHUB_WORKSPACE/build/game" && zip -qr "$GITHUB_WORKSPACE/prep.zip" prep
 
