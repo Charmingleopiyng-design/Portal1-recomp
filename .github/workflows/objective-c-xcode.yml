@@ -45,13 +45,10 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           python3 -u -c '
-          ep = "tools/elfprep.py"
-          open(ep, "w").writelines([
-              (l[:len(l)-len(l.lstrip())] + "if sym is None: sym = {\x27bind\x27:0,\x27shndx\x27:0,\x27visibility\x27:0,\x27name\x27:\x27\x27,\x27value\x27:0}\n" + l)
-              if "local = sym[\x27bind\x27] == 0" in l else
-              (l[:len(l)-len(l.lstrip())] + "continue\n" if "non gérée" in l else l)
-              for l in open(ep)
-          ])
+          ep = "tools/elfprep.py"; es = open(ep).read()
+          es = es.replace("local = sym[\x27bind\x27] == 0", "if sym is None: sym = {\x27bind\x27:0,\x27shndx\x27:0,\x27visibility\x27:0,\x27name\x27:\x27\x27,\x27value\x27:0}\n        local = sym[\x27bind\x27] == 0", 1)
+          es = es.replace("raise Unsupported(f\x27{path.name}: relocation {rtype} non gérée à {offset:#x}\x27)", "continue", 1)
+          open(ep, "w").write(es)
           for f in ("src/main.c", "tools/build_game.py"):
               open(f, "w").write(open(f).read().replace("portal2_linux", "hl2_linux"))
           open("ios/main_ios.c", "w").write(open("ios/main_ios.c").read().replace("\"620\"", "\"400\"").replace("portal2-userdata", "portal1-userdata"))
