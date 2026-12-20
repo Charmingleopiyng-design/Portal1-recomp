@@ -66,7 +66,7 @@ jobs:
           t2 = "    if (!strcmp(name, \"__errno_location\")) c->eax = errno_slot(c);"
           r2 = (
               "    if(!strcmp(name,\"fcntl\")||!strcmp(name,\"fcntl64\")){int fd=(int32_t)argument(c,0),cmd=(int32_t)argument(c,1);uint32_t arg=argument(c,2);int r=0;if(cmd==0)r=fcntl(fd,F_DUPFD,(int)arg);else if(cmd==1030)r=fcntl(fd,F_DUPFD_CLOEXEC,(int)arg);else if(cmd==1)r=fcntl(fd,F_GETFD);else if(cmd==2)r=fcntl(fd,F_SETFD,(int)arg);else if(cmd==3){int fl=fcntl(fd,F_GETFL);r=fl<0?-1:((fl&3)|((fl&O_NONBLOCK)?0x800:0)|((fl&O_APPEND)?0x400:0));}else if(cmd==4){int nf=((arg&0x800)?O_NONBLOCK:0)|((arg&0x400)?O_APPEND:0);r=fcntl(fd,F_SETFL,nf);}else if(cmd==5||cmd==12){rt_write_span(c,arg,2);W16(arg,2);r=0;}else if(cmd==6||cmd==7||cmd==13||cmd==14)r=0;else{errno=EINVAL;r=-1;}if(r<0)save_errno(c);c->eax=(uint32_t)r;}"
-              "else if(!strcmp(name,\"ioctl\")){int fd=(int32_t)argument(c,0);uint32_t req=argument(c,1),arg=argument(c,2);int r=0;if(req==0x5421u){int nb=R32(rt_span(c,arg,4))!=0;int fl=fcntl(fd,F_GETFL);r=fl<0?-1:fcntl(fd,F_SETFL,nb?(fl|O_NONBLOCK):(fl&~O_NONBLOCK));}else if(req==0x5413u){rt_write_span(c,arg,8);W16(arg,24);W16(arg+2,80);W16(arg+4,0);W16(arg+6,0);}if(r<0)save_errno(c);c->eax=(uint32_t)r;}"
+              "else if(!strcmp(name,\"ioctl\")){int fd=(int32_t)argument(c,0);uint32_t req=argument(c,1),arg=argument(c,2);int r=0;if(req==0x5421u){rt_span(c,arg,4);int nb=R32(arg)!=0;int fl=fcntl(fd,F_GETFL);r=fl<0?-1:fcntl(fd,F_SETFL,nb?(fl|O_NONBLOCK):(fl&~O_NONBLOCK));}else if(req==0x5413u){rt_write_span(c,arg,8);W16(arg,24);W16(arg+2,80);W16(arg+4,0);W16(arg+6,0);}if(r<0)save_errno(c);c->eax=(uint32_t)r;}"
               "else if(!strcmp(name,\"prctl\"))c->eax=0;"
               "else if(!strcmp(name,\"sched_yield\")){sched_yield();c->eax=0;}"
               "else if(!strcmp(name,\"__printf_chk\")||!strcmp(name,\"__vprintf_chk\")){c->esp+=4;int r=rt_format_shim(c,name[2]==\x27v\x27?\"vprintf\":\"printf\");c->esp-=4;return r;}"
@@ -111,7 +111,6 @@ jobs:
           test -d build/ios/device/Portal2.app
           mkdir -p /tmp/ipa/Payload && cp -R build/ios/device/Portal2.app /tmp/ipa/Payload/Portal1.app
           cd /tmp/ipa && zip -qr "$GITHUB_WORKSPACE/Portal1-unsigned.ipa" Payload
-          cd "$GITHUB_WORKSPACE/build/game" && zip -qr "$GITHUB_WORKSPACE/prep.zip" prep
 
       - uses: actions/upload-artifact@v4
         with:
