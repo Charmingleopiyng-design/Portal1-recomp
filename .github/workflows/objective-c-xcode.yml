@@ -59,8 +59,10 @@ jobs:
           open(ep, "w").writelines(new_el)
 
           for f in ("src/main.c", "tools/build_game.py"):
-              open(f, "w").write(open(f).read().replace("portal2_linux", "hl2_linux"))
-          open("ios/main_ios.c", "w").write(open("ios/main_ios.c").read().replace("\"620\"", "\"400\"").replace("portal2-userdata", "portal1-userdata"))
+              txt = open(f).read().replace("portal2_linux", "hl2_linux")
+              open(f, "w").write(txt)
+          ic = open("ios/main_ios.c").read().replace("\"620\"", "\"400\"").replace("portal2-userdata", "portal1-userdata")
+          open("ios/main_ios.c", "w").write(ic)
           bp = open("tools/build_ios.py").read().replace("NAME=\x27Portal 2\x27", "NAME=\x27Portal 1\x27").replace("-game\\nportal2\\n", "-game\\nportal\\n")
           open("tools/build_ios.py", "w").write(bp)
 
