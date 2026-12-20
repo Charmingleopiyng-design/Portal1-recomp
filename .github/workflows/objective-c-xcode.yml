@@ -52,20 +52,21 @@ jobs:
               el.append(l)
           open(ep, "w").writelines(el)
           for f in ("src/main.c", "tools/build_game.py"):
-              txt = open(f).read().replace("portal2_linux", "hl2_linux")
-              open(f, "w").write(txt)
-          ic = open("ios/main_ios.c").read().replace("\"620\"", "\"400\"").replace("portal2-userdata", "portal1-userdata")
-          open("ios/main_ios.c", "w").write(ic)
-          bp = open("tools/build_ios.py").read().replace("NAME=\x27Portal 2\x27", "NAME=\x27Portal 1\x27").replace("-game\\nportal2\\n", "-game\\nportal\\n")
-          open("tools/build_ios.py", "w").write(bp)
+              open(f, "w").write(open(f).read().replace("portal2_linux", "hl2_linux"))
+          open("ios/main_ios.c", "w").write(open("ios/main_ios.c").read().replace("\"620\"", "\"400\"").replace("portal2-userdata", "portal1-userdata"))
+          open("tools/build_ios.py", "w").write(open("tools/build_ios.py").read().replace("NAME=\x27Portal 2\x27", "NAME=\x27Portal 1\x27").replace("-game\\nportal2\\n", "-game\\nportal\\n"))
           p = "runtime/libc.c"; s = open(p).read()
-          hdr = "#include <unistd.h>\nint rt_format_shim(CPU*,const char*);\n__attribute__((constructor)) static void p1_log(void){const char*h=getenv(\"HOME\");if(!h)return;char b[1024];snprintf(b,1024,\"%s/Documents/portal1-log.txt\",h);freopen(b,\"w\",stderr);freopen(b,\"a\",stdout);setvbuf(stderr,0,_IONBF,0);setvbuf(stdout,0,_IONBF,0);fprintf(stderr,\"=== Portal 1 Log ===\\n\");}\n"
+          hdr = "#include <unistd.h>\n#include <sched.h>\nint rt_format_shim(CPU*,const char*);\n__attribute__((constructor)) static void p1_log(void){const char*h=getenv(\"HOME\");if(!h)return;char b[1024];snprintf(b,1024,\"%s/Documents/portal1-log.txt\",h);freopen(b,\"w\",stderr);freopen(b,\"a\",stdout);setvbuf(stderr,0,_IONBF,0);setvbuf(stdout,0,_IONBF,0);fprintf(stderr,\"=== Portal 1 Log ===\\n\");}\n"
           s = s.replace("#include <unistd.h>", hdr, 1)
           t1 = "    fprintf(stderr, \"unimplemented imported object: %s\\n\", name);\n    return -1;"
           assert t1 in s; s = s.replace(t1, "    memset(GPTR(address), 0, size); return 0;", 1)
           t2 = "    if (!strcmp(name, \"__errno_location\")) c->eax = errno_slot(c);"
           r2 = (
-              "    if (!strcmp(name,\"__printf_chk\")||!strcmp(name,\"__vprintf_chk\")){c->esp+=4;int r=rt_format_shim(c,name[2]==\x27v\x27?\"vprintf\":\"printf\");c->esp-=4;return r;}"
+              "    if(!strcmp(name,\"fcntl\")||!strcmp(name,\"fcntl64\")){int fd=(int32_t)argument(c,0),cmd=(int32_t)argument(c,1);uint32_t arg=argument(c,2);int r=0;if(cmd==0)r=fcntl(fd,F_DUPFD,(int)arg);else if(cmd==1030)r=fcntl(fd,F_DUPFD_CLOEXEC,(int)arg);else if(cmd==1)r=fcntl(fd,F_GETFD);else if(cmd==2)r=fcntl(fd,F_SETFD,(int)arg);else if(cmd==3){int fl=fcntl(fd,F_GETFL);r=fl<0?-1:((fl&3)|((fl&O_NONBLOCK)?0x800:0)|((fl&O_APPEND)?0x400:0));}else if(cmd==4){int nf=((arg&0x800)?O_NONBLOCK:0)|((arg&0x400)?O_APPEND:0);r=fcntl(fd,F_SETFL,nf);}else if(cmd==5||cmd==12){rt_write_span(c,arg,2);W16(arg,2);r=0;}else if(cmd==6||cmd==7||cmd==13||cmd==14)r=0;else{errno=EINVAL;r=-1;}if(r<0)save_errno(c);c->eax=(uint32_t)r;}"
+              "else if(!strcmp(name,\"ioctl\")){int fd=(int32_t)argument(c,0);uint32_t req=argument(c,1),arg=argument(c,2);int r=0;if(req==0x5421u){int nb=R32(rt_span(c,arg,4))!=0;int fl=fcntl(fd,F_GETFL);r=fl<0?-1:fcntl(fd,F_SETFL,nb?(fl|O_NONBLOCK):(fl&~O_NONBLOCK));}else if(req==0x5413u){rt_write_span(c,arg,8);W16(arg,24);W16(arg+2,80);W16(arg+4,0);W16(arg+6,0);}if(r<0)save_errno(c);c->eax=(uint32_t)r;}"
+              "else if(!strcmp(name,\"prctl\"))c->eax=0;"
+              "else if(!strcmp(name,\"sched_yield\")){sched_yield();c->eax=0;}"
+              "else if(!strcmp(name,\"__printf_chk\")||!strcmp(name,\"__vprintf_chk\")){c->esp+=4;int r=rt_format_shim(c,name[2]==\x27v\x27?\"vprintf\":\"printf\");c->esp-=4;return r;}"
               "else if(!strcmp(name,\"__fprintf_chk\")||!strcmp(name,\"__vfprintf_chk\")){uint32_t f=argument(c,0);W32(c->esp+8,f);c->esp+=4;int r=rt_format_shim(c,name[2]==\x27v\x27?\"vfprintf\":\"fprintf\");c->esp-=4;W32(c->esp+4,f);return r;}"
               "else if(!strcmp(name,\"__sprintf_chk\")||!strcmp(name,\"__vsprintf_chk\")){uint32_t d=argument(c,0);W32(c->esp+12,d);c->esp+=8;int r=rt_format_shim(c,name[2]==\x27v\x27?\"vsprintf\":\"sprintf\");c->esp-=8;W32(c->esp+4,d);return r;}"
               "else if(!strcmp(name,\"__snprintf_chk\")||!strcmp(name,\"__vsnprintf_chk\")){uint32_t d=argument(c,0),m=argument(c,1);W32(c->esp+12,d);W32(c->esp+16,m);c->esp+=8;int r=rt_format_shim(c,name[2]==\x27v\x27?\"vsnprintf\":\"snprintf\");c->esp-=8;W32(c->esp+4,d);W32(c->esp+8,m);return r;}"
@@ -73,10 +74,10 @@ jobs:
               "else if(!strcmp(name,\"__memset_chk\")){uint32_t d=argument(c,0),ln=argument(c,2);if(ln){rt_write_span(c,d,ln);memset(GPTR(d),(int)argument(c,1),ln);}c->eax=d;}"
               "else if(!strcmp(name,\"__strcpy_chk\")||!strcmp(name,\"__stpcpy_chk\")){uint32_t d=argument(c,0),sr=argument(c,1),ln=rt_string_length(c,sr)+1;rt_write_span(c,d,ln);memmove(GPTR(d),GPTR(sr),ln);c->eax=name[4]==\x27p\x27?(d+ln-1):d;}"
               "else if(!strcmp(name,\"__strncpy_chk\")){uint32_t d=argument(c,0),sr=argument(c,1),ln=argument(c,2);if(ln){rt_write_span(c,d,ln);uint32_t sl=0;while(sl<ln){rt_span(c,sr,sl+1);if(!R8(sr+sl))break;++sl;}if(sl)memmove(GPTR(d),GPTR(sr),sl);if(sl<ln)memset((char*)GPTR(d)+sl,0,ln-sl);}c->eax=d;}"
-              "else if(!strcmp(name,\"__strcat_chk\")||!strcmp(name,\"__strncat_chk\")||!strcmp(name,\"__read_chk\")){char b[32];size_t n=strlen(name)-6;memcpy(b,name+2,n);b[n]=0;return rt_libc_shim(c,b);}"
+              "else if(!strcmp(name,\"__strcat_chk\")||!strcmp(name,\"__strncat_chk\")||!strcmp(name,\"__read_chk\")||!strcmp(name,\"__getcwd_chk\")){char b[32];size_t n=strlen(name)-6;memcpy(b,name+2,n);b[n]=0;return rt_libc_shim(c,b);}"
               "else if(!strcmp(name,\"__fread_chk\")||!strcmp(name,\"__fgets_chk\")){char b[32];size_t n=strlen(name)-6;memcpy(b,name+2,n);b[n]=0;uint32_t p0=argument(c,0);W32(c->esp+8,p0);c->esp+=4;int r=rt_libc_shim(c,b);c->esp-=4;W32(c->esp+4,p0);return r;}"
-              "else if(!strcmp(name,\"__fdelt_chk\")||!strcmp(name,\"__fdelt_warn\")){c->eax=argument(c,0)/32u;}"
-              "else if(!strcmp(name,\"__stack_chk_fail\")||!strcmp(name,\"__stack_chk_fail_local\")){rt_trap(c,c->eip,\"stack_chk\");}"
+              "else if(!strcmp(name,\"__fdelt_chk\")||!strcmp(name,\"__fdelt_warn\"))c->eax=argument(c,0)/32u;"
+              "else if(!strcmp(name,\"__stack_chk_fail\")||!strcmp(name,\"__stack_chk_fail_local\"))rt_trap(c,c->eip,\"stack_chk\");"
               "else if(!strcmp(name,\"memalign\")||!strcmp(name,\"aligned_alloc\")){uint32_t al=argument(c,0),sz=argument(c,1);if(al<16u)al=16u;uint32_t r=rt_alloc((sz?sz:1u)+al);c->eax=r?((r+al-1u)&~(al-1u)):0u;}"
               "else if(!strcmp(name,\"valloc\")||!strcmp(name,\"pvalloc\")){uint32_t sz=argument(c,0);uint32_t r=rt_alloc((sz?sz:1u)+4096u);c->eax=r?((r+4095u)&~4095u):0u;}"
               "else if(!strncmp(name,\"_Zn\",3)){a=argument(c,0);c->eax=rt_alloc(a?a:1u);if(c->eax)memset(GPTR(c->eax),0,a?a:1u);}"
@@ -86,12 +87,15 @@ jobs:
               "else if(!strcmp(name,\"__cxa_guard_abort\")){a=argument(c,0);rt_span(c,a,8);W8(a,0);c->eax=0;}"
               "else if(!strcmp(name,\"__errno_location\"))c->eax=errno_slot(c);"
           )
-          assert t2 in s; s = s.replace(t2, r2, 1); open(p, "w").write(s)
+          assert t2 in s; s = s.replace(t2, r2, 1)
+          t3 = "    } else return 0;\n    return 1;"
+          r3 = "    } else { fprintf(stderr, \"[auto-stub] %s\\n\", name); c->eax = 0; }\n    return 1;"
+          assert t3 in s; s = s.replace(t3, r3, 1); open(p, "w").write(s)
           m = "runtime/modules.c"; ms = open(m).read()
           mt = "    fprintf(stderr, \"initializing %s (%zu constructors)\\n\", module->name, module->constructor_count);"
           mr = "    if (!strcmp(module->name, \"libsteam_api.so\")) { state[index] = READY; ready[ready_count++] = index; return 0; }\n" + mt
           assert mt in ms; open(m, "w").write(ms.replace(mt, mr, 1))
-          print("All Portal 1 patches applied cleanly!")
+          print("All Portal 1 patches + auto-stub fallback applied cleanly!")
           '
           python3 -u tools/gameprep.py
 
