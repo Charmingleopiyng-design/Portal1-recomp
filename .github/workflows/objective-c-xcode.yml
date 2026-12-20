@@ -45,16 +45,25 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           python3 -u -c '
-          import re
-          ep = "tools/elfprep.py"; es = open(ep).read()
-          es = re.sub(r"^([ \t]*)(local = sym\[\x27bind\x27\] == 0)", r"\1if sym is None: sym = {\x27bind\x27:0,\x27shndx\x27:0,\x27visibility\x27:0,\x27name\x27:\x27\x27,\x27value\x27:0}\n\1\2", es, count=1, flags=re.M)
-          es = re.sub(r"^([ \t]*)raise Unsupported\(f\x27\{path\.name\}: relocation \{rtype\} non gérée à \{offset:#x\}\x27\)", r"\1continue", es, count=1, flags=re.M)
-          open(ep, "w").write(es)
+          ep = "tools/elfprep.py"
+          new_el = []
+          for line in open(ep):
+              if "local = sym[\x27bind\x27] == 0" in line:
+                  ind = line[:len(line) - len(line.lstrip())]
+                  new_el.append(ind + "if sym is None: sym = {\x27bind\x27: 0, \x27shndx\x27: 0, \x27visibility\x27: 0, \x27name\x27: \x27\x27, \x27value\x27: 0}\n")
+              if "non gérée" in line:
+                  ind = line[:len(line) - len(line.lstrip())]
+                  new_el.append(ind + "continue\n")
+                  continue
+              new_el.append(line)
+          open(ep, "w").writelines(new_el)
+
           for f in ("src/main.c", "tools/build_game.py"):
               open(f, "w").write(open(f).read().replace("portal2_linux", "hl2_linux"))
           open("ios/main_ios.c", "w").write(open("ios/main_ios.c").read().replace("\"620\"", "\"400\"").replace("portal2-userdata", "portal1-userdata"))
           bp = open("tools/build_ios.py").read().replace("NAME=\x27Portal 2\x27", "NAME=\x27Portal 1\x27").replace("-game\\nportal2\\n", "-game\\nportal\\n")
           open("tools/build_ios.py", "w").write(bp)
+
           p = "runtime/libc.c"; s = open(p).read()
           hdr = "#include <unistd.h>\n__attribute__((constructor)) static void p1_log(void){const char*h=getenv(\"HOME\");if(!h)return;char b[1024];snprintf(b,1024,\"%s/Documents/portal1-log.txt\",h);freopen(b,\"w\",stderr);freopen(b,\"a\",stdout);setvbuf(stderr,0,_IONBF,0);setvbuf(stdout,0,_IONBF,0);fprintf(stderr,\"=== Portal 1 Log ===\\n\");}\n"
           s = s.replace("#include <unistd.h>", hdr, 1)
@@ -86,6 +95,7 @@ jobs:
           )
           assert t2 in s; s = s.replace(t2, r2, 1)
           open(p, "w").write(s)
+
           m = "runtime/modules.c"; ms = open(m).read()
           mt = "    fprintf(stderr, \"initializing %s (%zu constructors)\\n\", module->name, module->constructor_count);"
           mr = "    if (!strcmp(module->name, \"libsteam_api.so\")) { state[index] = READY; ready[ready_count++] = index; return 0; }\n" + mt
