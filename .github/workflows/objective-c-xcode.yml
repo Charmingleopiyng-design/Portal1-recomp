@@ -52,9 +52,12 @@ jobs:
               el.append(l)
           open(ep, "w").writelines(el)
           for f in ("src/main.c", "tools/build_game.py"):
-              open(f, "w").write(open(f).read().replace("portal2_linux", "hl2_linux"))
-          open("ios/main_ios.c", "w").write(open("ios/main_ios.c").read().replace("\"620\"", "\"400\"").replace("portal2-userdata", "portal1-userdata"))
-          open("tools/build_ios.py", "w").write(open("tools/build_ios.py").read().replace("NAME=\x27Portal 2\x27", "NAME=\x27Portal 1\x27").replace("-game\\nportal2\\n", "-game\\nportal\\n"))
+              txt = open(f).read().replace("portal2_linux", "hl2_linux")
+              open(f, "w").write(txt)
+          ic = open("ios/main_ios.c").read().replace("\"620\"", "\"400\"").replace("portal2-userdata", "portal1-userdata")
+          open("ios/main_ios.c", "w").write(ic)
+          bp = open("tools/build_ios.py").read().replace("NAME=\x27Portal 2\x27", "NAME=\x27Portal 1\x27").replace("-game\\nportal2\\n", "-game\\nportal\\n")
+          open("tools/build_ios.py", "w").write(bp)
           p = "runtime/libc.c"; s = open(p).read()
           hdr = "#include <unistd.h>\n#include <sched.h>\nint rt_format_shim(CPU*,const char*);\n__attribute__((constructor)) static void p1_log(void){const char*h=getenv(\"HOME\");if(!h)return;char b[1024];snprintf(b,1024,\"%s/Documents/portal1-log.txt\",h);freopen(b,\"w\",stderr);freopen(b,\"a\",stdout);setvbuf(stderr,0,_IONBF,0);setvbuf(stdout,0,_IONBF,0);fprintf(stderr,\"=== Portal 1 Log ===\\n\");}\n"
           s = s.replace("#include <unistd.h>", hdr, 1)
@@ -113,6 +116,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: portal1-ios-release
-          path: |
-            Portal1-unsigned.ipa
-            prep.zip
+          path: "Portal1-*.ipa"
