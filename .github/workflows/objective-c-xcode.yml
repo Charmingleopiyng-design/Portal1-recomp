@@ -45,9 +45,10 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           python3 -u -c '
+          import re
           ep = "tools/elfprep.py"; es = open(ep).read()
-          es = es.replace("local = sym[\x27bind\x27] == 0", "if sym is None: sym = {\x27bind\x27:0,\x27shndx\x27:0,\x27visibility\x27:0,\x27name\x27:\x27\x27,\x27value\x27:0}\n        local = sym[\x27bind\x27] == 0", 1)
-          es = es.replace("raise Unsupported(f\x27{path.name}: relocation {rtype} non gérée à {offset:#x}\x27)", "continue", 1)
+          es = re.sub(r"^([ \t]*)(local = sym\[\x27bind\x27\] == 0)", r"\1if sym is None: sym = {\x27bind\x27:0,\x27shndx\x27:0,\x27visibility\x27:0,\x27name\x27:\x27\x27,\x27value\x27:0}\n\1\2", es, count=1, flags=re.M)
+          es = re.sub(r"^([ \t]*)raise Unsupported\(f\x27\{path\.name\}: relocation \{rtype\} non gérée à \{offset:#x\}\x27\)", r"\1continue", es, count=1, flags=re.M)
           open(ep, "w").write(es)
           for f in ("src/main.c", "tools/build_game.py"):
               open(f, "w").write(open(f).read().replace("portal2_linux", "hl2_linux"))
